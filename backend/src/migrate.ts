@@ -30,7 +30,7 @@ export async function migrate() {
     const admins = await client.query("SELECT 1 FROM accounts WHERE role = 'admin' LIMIT 1");
     if (!admins.rowCount) {
       const username = normalizeUsername(config.admin.username);
-      if (!username || !newPassword.safeParse(config.admin.password).success) throw new Error("Set ADMIN_USERNAME and ADMIN_PASSWORD (8 characters or more) for the first start.");
+      if (!username || !newPassword.safeParse(config.admin.password).success) throw new Error(`Set ADMIN_USERNAME and ADMIN_PASSWORD (${config.passwordLength} characters or more, not a common one) for the first start.`);
       await client.query("INSERT INTO accounts (username, display_name, role, password_hash, must_change_password) VALUES ($1,$2,'admin',$3,true)",
         [username, config.admin.displayName || username, await hashPassword(config.admin.password)]);
       console.log(`Created the first admin: ${username}`);

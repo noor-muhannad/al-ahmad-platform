@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
+import { config } from "./config";
 
 export class ApiError extends HttpException {
   constructor(status: number, readonly code: string, readonly extra: Record<string, unknown> = {}) {
@@ -10,7 +11,10 @@ export class ApiError extends HttpException {
 
 export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input ?? {});
-  if (!result.success) throw new ApiError(400, result.error.issues[0]?.message || "invalid_input");
+  if (!result.success) {
+    const code = result.error.issues[0]?.message || "invalid_input";
+    throw new ApiError(400, code, code === "weak_password" ? { min: config.passwordLength } : {});
+  }
   return result.data;
 }
 

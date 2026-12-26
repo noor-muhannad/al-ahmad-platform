@@ -4,6 +4,7 @@ import { z } from "zod";
 import { Audit } from "./audit.service";
 import { AllowDuringPasswordChange, CurrentUser, Public, Sessions, User } from "./auth";
 import { Cache } from "./cache.service";
+import { config } from "./config";
 import { Db } from "./db.service";
 import { ApiError, parse } from "./errors";
 import { hashPassword, hashToken, verifyPassword } from "./security";
@@ -28,9 +29,14 @@ export class AuthController {
     // The address limit is high because a whole hotel can share one address.
     // Counted before checking, so many guesses sent at once are limited too.
     if (await this.cache.increase(pairKey, WINDOW) > 8 || await this.cache.count(addressKey) >= 200) throw new ApiError(429, "account_locked", { retryAfter: WINDOW });
+    // Short passwords are easy to guess from many addresses, so the whole account is limited too.
+    const accountKey = `login-account:${username}`;
+    const short = config.passwordLength < 8;
+    if (short && await this.cache.count(accountKey) >= 30) throw new ApiError(429, "account_locked", { retryAfter: 3600 });
     const account = username ? await this.db.one("SELECT * FROM accounts WHERE username = $1 AND active", [username]) : undefined;
     if (!(await verifyPassword(input.password, account?.password_hash ?? null)) || !account) {
       await this.cache.increase(addressKey, WINDOW);
+      if (short) await this.cache.increase(accountKey, 3600);
       throw new ApiError(401, "invalid_credentials");
     }
     await this.cache.delete(pairKey);

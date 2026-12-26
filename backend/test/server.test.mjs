@@ -32,6 +32,22 @@ test("short and common passwords are refused", async () => {
   }
 });
 
+test("the trial copy may allow four characters, with a limit on guesses for the whole account", async () => {
+  const trial = await startServer({ MIN_PASSWORD_LENGTH: "4", ADMIN_USERNAME: `trial${Date.now()}`, ADMIN_PASSWORD: "7395" });
+  try {
+    const from = (n) => ({ "X-Forwarded-For": `203.0.${Math.floor(Math.random() * 250)}.${n}` });
+    const user = (await trial.db.query("SELECT username FROM accounts")).rows[0].username;
+    const signIn = (password, n) => trial.call("", "POST", "/api/auth/login", { username: user, password }, from(n));
+    const { data } = await signIn("7395", 1);
+    const change = (newPassword) => trial.call(data.token, "POST", "/api/auth/change-password", { currentPassword: "7395", newPassword });
+    assert.deepEqual((await change("123")).data, { ok: false, error: "weak_password", min: 4 });
+    assert.equal((await change("1234")).data.error, "weak_password");
+    assert.equal((await change("8264")).status, 200);
+    for (let n = 2; n < 32; n += 1) assert.equal((await signIn("0001", n)).status, 401);
+    assert.equal((await signIn("0002", 40)).status, 429);
+  } finally { await trial.stop(); }
+});
+
 test("a card signs the pilgrim in, a new card stops the old one, and a lost card closes the session", async () => {
   const username = await s.add("pilgrim", one);
   const first = await s.card(username);

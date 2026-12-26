@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { config } from "./config";
 
 export function normalizeUsername(value: string): string {
   const username = value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ar");
@@ -6,8 +7,8 @@ export function normalizeUsername(value: string): string {
 }
 
 export const text = (max: number) => z.string().transform((value) => value.trim().slice(0, max));
-const COMMON = new Set(["12345678", "123456789", "1234567890", "password", "11111111", "00000000", "qwertyui", "87654321"]);
-export const newPassword = z.string("weak_password").min(8, "weak_password").max(128, "weak_password").refine((value) => !COMMON.has(value.toLowerCase()), "weak_password");
+const COMMON = new Set(["12345678", "123456789", "1234567890", "password", "11111111", "00000000", "qwertyui", "87654321", "0000", "1111", "1234", "4321", "1212"]);
+export const newPassword = z.string("weak_password").min(config.passwordLength, "weak_password").max(128, "weak_password").refine((value) => !COMMON.has(value.toLowerCase()), "weak_password");
 export const role = z.enum(["pilgrim", "contractor", "maleGuide", "femaleGuide", "admin"], "invalid_role");
 export const age = z.preprocess((value) => (value === "" || value === null ? null : Number(value)), z.number("invalid_age").int("invalid_age").min(1, "invalid_age").max(120, "invalid_age").nullable());
 export const coordinate = (limit: number) =>

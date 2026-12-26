@@ -620,6 +620,11 @@ function responderLabel(alert) {
 
 const arrivals = new Set();
 
+// The server decides the shortest password it accepts and says so when it refuses one.
+function weakPassword({ min = 8 }) {
+  return state.lang === "ar" ? `كلمة المرور قصيرة أو سهلة التخمين. اكتبي ${min} أحرف أو أرقام على الأقل.` : `That password is too short or too easy to guess. Use at least ${min} characters.`;
+}
+
 function noticeAlertChanges(before, after) {
   if (!state.auth) return;
   const known = new Map(before.map((alert) => [alert.id, alert]));
@@ -2160,8 +2165,8 @@ function passwordChangePanel(required = false) {
       </div>
       <form class="stack" data-form="change-password">
         <label><span class="label">${tr("currentPassword")}</span><input class="input" name="currentPassword" type="password" autocomplete="current-password" minlength="4" maxlength="128" required /></label>
-        <label><span class="label">${tr("newPassword")}</span><input class="input" name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
-        <label><span class="label">${state.lang === "ar" ? "تأكيد كلمة المرور" : "Confirm password"}</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
+        <label><span class="label">${tr("newPassword")}</span><input class="input" name="newPassword" type="password" autocomplete="new-password" minlength="4" maxlength="128" required /></label>
+        <label><span class="label">${state.lang === "ar" ? "تأكيد كلمة المرور" : "Confirm password"}</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" minlength="4" maxlength="128" required /></label>
         <button class="primary" type="submit">${tr("changePassword")}</button>
       </form>
     </section>
@@ -2190,7 +2195,7 @@ function renderAccounts() {
           <label>
             <span class="label">${tr("password")}${pilgrimOptional}</span>
             <div class="password-controls">
-              <input class="input" name="password" type="text" autocomplete="new-password" minlength="8" maxlength="128" ${pilgrimOptional ? "" : "required"} />
+              <input class="input" name="password" type="text" autocomplete="new-password" minlength="4" maxlength="128" ${pilgrimOptional ? "" : "required"} />
               <button class="secondary generate-button" type="button" data-action="generate-password" title="${tr("generatePassword")}">↻ <span>${tr("generatePassword")}</span></button>
             </div>
           </label>
@@ -2224,7 +2229,7 @@ function renderAccounts() {
             <label>
               <span class="label">${tr("newPassword")}</span>
               <div class="password-controls">
-                <input class="input" name="password" type="text" autocomplete="new-password" minlength="8" maxlength="128" placeholder="${state.lang === "ar" ? "اتركيه فارغاً إذا ما تريدين تغييره" : "Leave blank to keep it"}" />
+                <input class="input" name="password" type="text" autocomplete="new-password" minlength="4" maxlength="128" placeholder="${state.lang === "ar" ? "اتركيه فارغاً إذا ما تريدين تغييره" : "Leave blank to keep it"}" />
                 <button class="secondary generate-button" type="button" data-action="generate-password" title="${tr("generatePassword")}">↻ <span>${tr("generatePassword")}</span></button>
               </div>
             </label>
@@ -2647,7 +2652,7 @@ async function handleSubmit(event) {
     });
     if (!payload?.ok) {
       const message = payload?.error === "weak_password"
-        ? (state.lang === "ar" ? "كلمة المرور يجب أن تكون 8 أحرف على الأقل وغير شائعة." : "Password must have at least 8 characters and not be a common one.")
+        ? weakPassword(payload)
         : (state.lang === "ar" ? "كلمة المرور الحالية غير صحيحة." : "Current password is incorrect.");
       setState({}, message);
       return;
@@ -2677,7 +2682,8 @@ async function handleSubmit(event) {
     if (!payload?.ok) {
       const message = payload?.error === "username_exists"
         ? (state.lang === "ar" ? "اسم المستخدم موجود مسبقاً." : "That username already exists.")
-        : (state.lang === "ar" ? "تحققي من الاسم والباسورد؛ الباسورد 8 أحرف على الأقل." : "Check the details; passwords need at least 8 characters.");
+        : payload?.error === "weak_password" ? weakPassword(payload)
+        : (state.lang === "ar" ? "تحققي من المعلومات المكتوبة." : "Check the details.");
       setState({}, message);
       return;
     }
@@ -2704,7 +2710,7 @@ async function handleSubmit(event) {
       })
     });
     if (!payload?.ok) {
-      setState({}, state.lang === "ar" ? "تعذر تحديث الحساب. الباسورد الجديد يجب أن يكون 8 أحرف على الأقل." : "Could not update the account. New passwords need at least 8 characters.");
+      setState({}, payload?.error === "weak_password" ? weakPassword(payload) : state.lang === "ar" ? "تعذر تحديث الحساب." : "Could not update the account.");
       return;
     }
     form.dataset.discardDraft = "true";

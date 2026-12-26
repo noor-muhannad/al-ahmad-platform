@@ -17,6 +17,8 @@ export const config = {
   locationDays: Number(process.env.LOCATION_RETENTION_DAYS || 30),
   // How long an alert waits for "I am on my way" before the whole team and the admin are told.
   escalateSeconds: Number(process.env.ESCALATE_SECONDS || 120),
+  // The trial copy may allow short passwords (4). The real season keeps 8.
+  passwordLength: Math.min(64, Math.max(4, Math.floor(Number(process.env.MIN_PASSWORD_LENGTH)) || 8)),
   poolSize: Number(process.env.DB_POOL_SIZE || 20),
   allowedOrigins: (process.env.ALLOWED_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean),
   admin: { username: process.env.ADMIN_USERNAME || "", password: process.env.ADMIN_PASSWORD || "", displayName: process.env.ADMIN_DISPLAY_NAME || "" },
