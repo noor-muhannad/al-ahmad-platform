@@ -544,7 +544,8 @@ async function apiRequest(path, options = {}) {
         // A stalled connection must not block the retry.
         signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined,
         headers: {
-          "Content-Type": "application/json",
+          // The server refuses an empty body that is announced as JSON, which made every delete fail.
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
           ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}),
           ...(options.headers || {})
         }

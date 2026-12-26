@@ -67,6 +67,15 @@ test("closing and reopening offline keeps the lost button and the unsent alert",
   assert.equal((await received()).length, 1);
 });
 
+test("a delete without a body does not announce JSON, because the server refuses that", async () => {
+  const sent = [];
+  const app = await openApp({ api: async (url, options) => { sent.push(options); return { ok: true, status: 200, json: async () => ({ ok: true }) }; } });
+  await app.run('apiRequest("/account", { method: "DELETE" })');
+  await app.run('apiRequest("/alerts", { method: "POST", body: "{}" })');
+  assert.equal(sent.at(-2).headers["Content-Type"], undefined);
+  assert.equal(sent.at(-1).headers["Content-Type"], "application/json");
+});
+
 test("pressing twice sends one alert", async () => {
   const { app, received } = await phone({ geolocation: answer(ARAFAT) });
   await Promise.all([app.run('createAlert("lost")'), app.run('createAlert("lost")')]);
