@@ -1,11 +1,11 @@
-const CACHE_NAME = "al-ahmad-app-v23";
+const CACHE_NAME = "al-ahmad-app-v24";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./src/runtime-config.js?v=23",
-  "./src/styles.css?v=23",
-  "./src/app.js?v=23",
+  "./src/runtime-config.js?v=24",
+  "./src/styles.css?v=24",
+  "./src/app.js?v=24",
   "./assets/icon.svg",
   "./assets/app-icon.png"
 ];
@@ -24,6 +24,26 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// On a weak network a request can hang for minutes. After this delay the saved copy opens instead.
+const NETWORK_WAIT_MS = 4000;
+
+async function savedCopy(request) {
+  return await caches.match(request) || (request.mode === "navigate" ? caches.match("./index.html") : undefined);
+}
+
+function networkFirstResponse(request) {
+  const fromNetwork = fetch(request).then((response) => {
+    if (response.ok) {
+      const copy = response.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+    }
+    return response;
+  });
+  const afterDelay = new Promise((resolve) => setTimeout(resolve, NETWORK_WAIT_MS)).then(() => savedCopy(request));
+  return Promise.race([fromNetwork.catch(() => savedCopy(request)), afterDelay])
+    .then((response) => response || fromNetwork);
+}
+
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
@@ -34,11 +54,7 @@ self.addEventListener("fetch", (event) => {
   const networkFirst = event.request.mode === "navigate" || [".html", ".js", ".css"].some((extension) => url.pathname.endsWith(extension));
   event.respondWith(
     (networkFirst
-      ? fetch(event.request).then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          return response;
-        }).catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html")))
+      ? networkFirstResponse(event.request)
       : caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
