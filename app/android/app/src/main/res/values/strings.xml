@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">الأحمد</string>
+    <string name="title_activity_main">الأحمد</string>
+    <string name="package_name">com.alahmad.app</string>
+    <string name="custom_url_scheme">com.alahmad.app</string>
+</resources>

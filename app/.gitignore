@@ -8,7 +8,6 @@ server/data/
 .DS_Store
 npm-debug.log*
 
-android/
 android/.gradle/
 android/**/build/
 android/app/build/
