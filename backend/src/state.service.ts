@@ -29,6 +29,7 @@ export const alertView = (row: any) => ({
   stage: row.stage, resolved: row.resolved, location: row.location,
   locationCoords: place(row.lat, row.lng) && { lat: row.lat, lng: row.lng, accuracy: row.accuracy || 0, capturedAt: row.location_captured_at || "" },
   responder: row.responder_name ? { name: row.responder_name, role: row.responder_role, at: row.accepted_at } : null,
+  assigned: row.assigned_name ? { username: row.assigned_username, name: row.assigned_name, role: row.assigned_role } : null,
   reportedBy: row.reported_by, audience: row.audience, escalatedAt: row.escalated_at || "",
   pressedAt: row.pressed_at || "", createdAt: row.created_at, updatedAt: row.updated_at
 });
@@ -40,7 +41,7 @@ export class StateService {
   // The app's working data. Older finished alerts are left out so the reply stays small all season.
   async forUser(user: User) {
     const staff = STAFF.includes(user.role);
-    const [alerts, reads, profile, campaign, contacts, health, medical, campaigns] = await Promise.all([
+    const [alerts, reads, profile, campaign, contacts, health, medical, campaigns, team] = await Promise.all([
       this.alerts(user),
       this.db.many("SELECT announcement_id FROM announcement_reads WHERE account_id = $1", [user.id]),
       this.db.one("SELECT * FROM profiles WHERE account_id = $1", [user.id]),
@@ -48,17 +49,20 @@ export class StateService {
       this.contacts(user.campaignId, user.id),
       this.db.one("SELECT illness, medications, password_hash IS NOT NULL AS has_password FROM accounts WHERE id = $1", [user.id]),
       this.db.one("SELECT version FROM medical_list"),
-      user.role === "admin" ? this.db.many("SELECT * FROM campaigns ORDER BY active DESC, name") : undefined
+      user.role === "admin" ? this.db.many("SELECT * FROM campaigns ORDER BY active DESC, name") : undefined,
+      user.role === "admin" || (user.role === "contractor" && user.campaignId)
+        ? this.db.many("SELECT username, display_name AS name, role, campaign_id AS \"campaignId\" FROM accounts WHERE active AND role = ANY($1) AND ($2::text IS NULL OR campaign_id = $2) ORDER BY display_name LIMIT 500", [TEAM, user.role === "admin" ? null : user.campaignId])
+        : undefined
     ]);
     const roster = staff ? await this.pilgrims(user, alerts.map((row) => row.account_id)) : null;
     if (staff) await this.audit.viewed(user, "view_pilgrims", user.campaignId || "all");
     const view = campaignView(campaign);
     return {
       group: group(view), campaign: view, campaigns: campaigns?.map(campaignView),
-      features: { cards: true, pagedAccounts: true, live: true, medicalPoints: true },
+      features: { cards: true, pagedAccounts: true, live: true, medicalPoints: true, assign: true },
       medicalVersion: medical?.version ?? 0,
       pilgrims: roster?.list, pilgrimsTotal: roster?.total,
-      contacts,
+      contacts, team,
       currentAccount: {
         username: user.username, displayName: user.displayName, phone: user.phone, role: user.role, campaignId: user.campaignId, age: user.age,
         gender: user.gender, illness: open(health?.illness), medications: open(health?.medications), mustChangePassword: user.mustChangePassword, hasPassword: health?.has_password

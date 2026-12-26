@@ -22,13 +22,13 @@ export class PushService {
     if (this.enabled) webpush.setVapidDetails(config.vapid.subject, config.vapid.publicKey, config.vapid.privateKey);
   }
 
-  async send(message: { campaignId: string; roles?: Role[]; admins?: boolean; exceptId?: string; title: string; body: string; tag: string }) {
+  async send(message: { campaignId: string; roles?: Role[]; admins?: boolean; exceptId?: string; onlyId?: string; title: string; body: string; tag: string }) {
     if (!this.enabled) return;
     try {
       const targets = await this.db.many(
         `SELECT p.* FROM push_subscriptions p JOIN accounts a ON a.id = p.account_id
-         WHERE a.active AND a.id IS DISTINCT FROM $4 AND ((a.campaign_id = $1 AND a.role = ANY($2)) OR ($3 AND a.role = 'admin'))`,
-        [message.campaignId, message.roles || TEAM, Boolean(message.admins), message.exceptId || null]);
+         WHERE a.active AND a.id IS DISTINCT FROM $4 AND ($5::uuid IS NULL OR a.id = $5) AND ((a.campaign_id = $1 AND a.role = ANY($2)) OR ($3 AND a.role = 'admin'))`,
+        [message.campaignId, message.roles || TEAM, Boolean(message.admins), message.exceptId || null, message.onlyId || null]);
       const payload = JSON.stringify({ title: message.title, body: message.body, tag: message.tag, url: "/?screen=dashboard" });
       await Promise.all(targets.map((target) =>
         webpush.sendNotification({ endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } }, payload, { TTL: 3600, urgency: "high", timeout: 10000 })

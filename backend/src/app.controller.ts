@@ -6,6 +6,7 @@ import { Allow, CurrentUser, Public, Sessions, STAFF, User } from "./auth";
 import { Cache } from "./cache.service";
 import { Db } from "./db.service";
 import { ApiError, parse } from "./errors";
+import { Live } from "./live.service";
 import { seal } from "./security";
 import { alertView, StateService } from "./state.service";
 import { deviceTime, position, text } from "./validation";
@@ -22,7 +23,7 @@ const Report = z.object({ id: z.string().optional(), pilgrim: z.string().min(1).
 export class AppController {
   constructor(
     private readonly db: Db, private readonly cache: Cache, private readonly states: StateService,
-    private readonly alerts: Alerts, private readonly audit: Audit, private readonly sessions: Sessions
+    private readonly alerts: Alerts, private readonly live: Live, private readonly audit: Audit, private readonly sessions: Sessions
   ) {}
 
   @Public() @Get("health")
@@ -66,6 +67,12 @@ export class AppController {
     return { ok: true, alert: alertView(await this.alerts.accept(user, id, takeOver)) };
   }
 
+  @Post("alerts/:id/assign") @Allow("contractor", "admin") @HttpCode(200)
+  async assign(@CurrentUser() user: User, @Param("id") id: string, @Body() body: unknown) {
+    const { username } = parse(z.object({ username: z.string().min(1).max(200) }), body);
+    return { ok: true, alert: alertView(await this.alerts.assign(user, id, username)) };
+  }
+
   @Put("alerts/:id")
   async update(@CurrentUser() user: User, @Param("id") id: string, @Body() body: unknown) {
     const input = parse(AlertPatch, body);
@@ -86,12 +93,14 @@ export class AppController {
     await this.db.pool.query(
       `INSERT INTO last_places (account_id, lat, lng, accuracy, captured_at) VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (account_id) DO UPDATE SET lat=$2, lng=$3, accuracy=$4, captured_at=$5 WHERE last_places.captured_at < $5`, [user.id, place.lat, place.lng, place.accuracy, place.capturedAt]);
+    await this.live.publish({ event: "place", campaignId: user.campaignId, ownerId: user.id, data: { username: user.username, place } });
     return { ok: true };
   }
 
   @Delete("place") @Allow("pilgrim")
   async forgetPlace(@CurrentUser() user: User) {
     await this.db.pool.query("DELETE FROM last_places WHERE account_id = $1", [user.id]);
+    await this.live.publish({ event: "place", campaignId: user.campaignId, ownerId: user.id, data: { username: user.username, place: null } });
     return { ok: true };
   }
 

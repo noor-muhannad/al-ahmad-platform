@@ -77,13 +77,36 @@ export class Alerts implements OnApplicationBootstrap, OnApplicationShutdown {
   async accept(user: User, id: string, takeOver: boolean) {
     await this.find(user, id);
     const row = await this.db.one(
-      `UPDATE alerts SET responder_id = $2, responder_name = $3, responder_role = $4, accepted_at = COALESCE(accepted_at, now()), stage = GREATEST(stage, 1), escalate_at = NULL, updated_at = now()
-       WHERE id = $1 AND NOT resolved AND (responder_id IS NULL OR responder_id = $2 OR $5) RETURNING id`, [id, user.id, user.displayName, user.role, takeOver]);
+      `UPDATE alerts SET responder_id = $2, responder_name = $3, responder_role = $4, accepted_at = COALESCE(accepted_at, now()), stage = GREATEST(stage, 1), escalate_at = NULL,
+         assigned_id = NULL, assigned_username = '', assigned_name = '', assigned_role = '', updated_at = now()
+       WHERE id = $1 AND NOT resolved AND (responder_id IS NULL OR responder_id = $2 OR assigned_id = $2 OR $5) RETURNING id`, [id, user.id, user.displayName, user.role, takeOver]);
     const alert = await this.find(user, id);
     if (!row) throw new ApiError(409, alert.resolved ? "already_resolved" : "already_accepted", { alert: alertView(alert) });
     await this.audit.write(user, "accept_alert", id, alert.campaign_id);
     await this.announce(alert);
     return alert;
+  }
+
+  // Asking is not accepting: the alert keeps waiting, and if this person stays silent it goes to everyone.
+  async assign(user: User, id: string, username: string) {
+    const alert = await this.find(user, id);
+    const member = await this.db.one(
+      "SELECT id, username, display_name, role FROM accounts WHERE username = $1 AND active AND campaign_id = $2 AND role IN ('contractor','maleGuide','femaleGuide')", [username, alert.campaign_id]);
+    if (!member) throw new ApiError(400, "not_in_team");
+    const row = await this.db.one(
+      `UPDATE alerts SET assigned_id = $2, assigned_username = $3, assigned_name = $4, assigned_role = $5, updated_at = now(),
+         escalate_at = CASE WHEN responder_id IS NULL AND stage = 0 THEN now() + $6 * interval '1 second' END
+       WHERE id = $1 AND NOT resolved AND responder_id IS DISTINCT FROM $2 RETURNING id`,
+      [id, member.id, member.username, member.display_name, member.role, config.escalateSeconds]);
+    const current = await this.find(user, id);
+    if (!row) throw new ApiError(409, current.resolved ? "already_resolved" : "already_accepted", { alert: alertView(current) });
+    await this.audit.write(user, "assign_alert", `${id} ${member.username}`, alert.campaign_id);
+    await this.announce(current);
+    void this.push.send({
+      campaignId: alert.campaign_id || "", onlyId: member.id, title: "أنت مكلَّف بهذا البلاغ",
+      body: `${alert.type === "medical" ? "عارض صحي" : "بلاغ توهان"} للحاج ${alert.person}`, tag: `alert-${id}`
+    });
+    return current;
   }
 
   async update(user: User, id: string, patch: { stage?: number; resolved?: boolean; place: Position | null }) {
@@ -105,7 +128,8 @@ export class Alerts implements OnApplicationBootstrap, OnApplicationShutdown {
   async escalate() {
     try {
       const due = await this.db.many(
-        `UPDATE alerts SET escalate_at = NULL, escalated_at = now(), audience = 'team'
+        `UPDATE alerts SET escalate_at = NULL, escalated_at = now(), audience = 'team',
+           assigned_id = NULL, assigned_username = '', assigned_name = '', assigned_role = ''
          WHERE id IN (SELECT id FROM alerts WHERE escalate_at <= now() ORDER BY escalate_at LIMIT 100 FOR UPDATE SKIP LOCKED) AND NOT resolved RETURNING id`);
       for (const { id } of due) {
         const row = await this.db.one(`${SELECT} WHERE al.id = $1`, [id]);

@@ -7,7 +7,7 @@ import { Sessions, TEAM, User } from "./auth";
 import { config } from "./config";
 
 const CHANNEL = "alahmad:live";
-interface Message { event: "alert" | "signal"; campaignId: string; ownerId: string; data: any }
+interface Message { event: "alert" | "place"; campaignId: string; ownerId: string; data: any }
 interface Client extends WebSocket { user?: User; token?: string; alive?: boolean }
 
 // Keeps a connection open to each phone, so an alert and its answer arrive in moments.
@@ -90,7 +90,7 @@ export class Live implements OnApplicationShutdown {
       const user = client.user;
       if (!user || client.readyState !== WebSocket.OPEN) continue;
       const team = TEAM.includes(user.role) && Boolean(user.campaignId) && user.campaignId === message.campaignId;
-      if (user.id === message.ownerId || user.role === "admin" || team) client.send(raw);
+      if ((user.id === message.ownerId && message.event === "alert") || user.role === "admin" || team) client.send(raw);
     }
   }
 

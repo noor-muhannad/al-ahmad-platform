@@ -6,6 +6,9 @@ const sameOriginApi = /^https?:$/.test(window.location.protocol) ? window.locati
 const isLocalPreview = ["localhost", "127.0.0.1"].includes(window.location.hostname) && Boolean(window.location.port);
 const API_TIMEOUT_MS = 15000;
 const FRESH_LOCATION_MS = 60 * 1000;
+// Saudi Red Crescent. Checked 2026-12-26: the authority asks people in the Makkah region to call 997.
+const AMBULANCE = "997";
+const OLD_PLACE_MS = 2 * 60 * 60 * 1000;
 const REPEAT_PRESS_MS = 2 * 60 * 1000;
 const PLACE_EVERY_MS = 5 * 60 * 1000;
 const SYNC_MS = 8000;
@@ -368,6 +371,8 @@ const defaultState = {
   contacts: [],
   medical: { version: 0, source: "", points: [] },
   mapTarget: "",
+  groupMark: "",
+  team: [],
   features: {},
   voice: true,
   notesOpen: false,
@@ -405,7 +410,7 @@ function loadState() {
 
 function saveState() {
   // Other people's records (accounts, campaigns) stay in memory only.
-  const { authToken, accounts, campaigns, ...persisted } = state;
+  const { authToken, accounts, campaigns, team, ...persisted } = state;
   // The session survives closing the app so the alert buttons still open offline.
   // The admin account is the exception: its session ends with the tab.
   const keep = state.role === "admin" ? sessionStorage : localStorage;
@@ -543,6 +548,7 @@ function hasUnacknowledgedUrgentAlert() {
 // Everyone on the team sees every alert, but the alarm rings only for those asked to answer it now.
 function ringsForMe(alert) {
   if (alert.resolved || alert.responder || Number(alert.stage) > 0) return false;
+  if (alert.assigned) return alert.assigned.username === state.username;
   if (isAdmin()) return Boolean(alert.escalatedAt);
   return !(alert.audience === "women" && state.role === "maleGuide");
 }
@@ -864,6 +870,7 @@ async function syncFromServer(silent = true) {
     {
       alerts: mergePendingAlerts(payload.alerts || state.alerts),
       contacts: payload.contacts || [],
+      team: payload.team || [],
       features: payload.features || {},
       hasPassword: currentAccount.hasPassword ?? true,
       pilgrimsTotal: payload.pilgrimsTotal ?? mock.pilgrims.length,
@@ -917,6 +924,7 @@ function connectLive() {
       syncFromServer(true); // Anything missed while disconnected.
     }
     if (message.event === "alert") receiveAlert(message.data);
+    if (message.event === "place") receivePlace(message.data);
   };
   socket.onclose = () => {
     if (live !== socket) return;
@@ -935,6 +943,19 @@ function disconnectLive() {
   liveFailures = 0;
   liveRetryAt = 0;
   socket?.close();
+}
+
+// Places may arrive many times a second for a large campaign, so the screen is redrawn at most once a second.
+let placeRedraw = null;
+
+function receivePlace({ username, place }) {
+  const pilgrim = mock.pilgrims.find((item) => item.username === username);
+  if (!pilgrim) return;
+  pilgrim.lastPlace = place;
+  placeRedraw ??= window.setTimeout(() => {
+    placeRedraw = null;
+    if (!isEditingForm()) render();
+  }, 1000);
 }
 
 function receiveAlert(alert) {
@@ -1360,7 +1381,7 @@ function renderHome() {
   return `
     <section class="call">
       ${progressView(current)}
-      ${current.type === "medical" ? nearestMedicalPanel() : ""}
+      ${own.some((alert) => alert.type === "medical") ? `${ambulanceButton("danger full")}${nearestMedicalPanel()}` : ""}
       <div class="call-actions">${contactButtons("secondary")}</div>
       ${missing("medical") ? medical : ""}
       ${missing("lost") ? `<button class="danger full" data-action="create-alert" data-type="lost">${tr("lost")}</button>` : ""}
@@ -1443,10 +1464,12 @@ function alertCard(alert) {
   const deliveredLate = pressed && Date.parse(alert.createdAt) - Date.parse(pressed) > REPEAT_PRESS_MS;
   const answered = Boolean(alert.responder) || alert.stage > 0;
   const mine = alert.responder?.name === state.displayName && alert.responder?.role === state.role;
+  const forMe = alert.assigned?.username === state.username;
   const id = escapeHtml(alert.id);
   const tags = [
     alert.escalatedAt && !answered ? `<span class="chip danger">${ar ? "لم يستلمه أحد" : "Nobody answered"}</span>` : "",
-    alert.audience === "women" && !answered ? `<span class="chip">${ar ? "عند المرشدة أولاً" : "With the female guide first"}</span>` : "",
+    alert.assigned ? `<span class="chip warn">${ar ? "مكلَّف" : "Assigned"}: ${escapeHtml(alert.assigned.name)}${ar ? "، بانتظار رده" : ", waiting for the answer"}</span>` : "",
+    alert.audience === "women" && !answered && !alert.assigned ? `<span class="chip">${ar ? "عند المرشدة أولاً" : "With the female guide first"}</span>` : "",
     alert.reportedBy ? `<span class="chip">${ar ? "بلّغ عنه" : "Reported by"} ${escapeHtml(alert.reportedBy)}</span>` : "",
     locationAge > REPEAT_PRESS_MS ? `<span class="chip warn">${tr("lastKnown")} ${durationLabel(locationAge)}</span>` : "",
     alert.locationCoords ? "" : `<span class="chip warn">${ar ? "بلا موقع" : "No location"}</span>`,
@@ -1471,13 +1494,38 @@ function alertCard(alert) {
       ${alert.notes ? `<p>${ar ? "ملاحظة" : "Note"}: ${escapeHtml(alert.notes)}</p>` : ""}
       ${tags ? `<div class="tags">${tags}</div>` : ""}
       <div class="alert-actions">
-        ${!answered ? `<button class="primary" data-action="accept-alert" data-id="${id}">${icon("walk")}${tr("iAmComing")}</button>` : ""}
+        ${!answered || forMe ? `<button class="primary" data-action="accept-alert" data-id="${id}">${icon("walk")}${tr("iAmComing")}</button>` : ""}
         ${alert.locationCoords ? `<button class="${answered ? "primary" : "secondary"}" data-action="open-alert-map" data-lat="${alert.locationCoords.lat}" data-lng="${alert.locationCoords.lng}">${icon("navigation")}${ar ? "الطريق إليه" : "Route"}</button>` : ""}
         ${pilgrim?.phone ? `<button class="secondary" data-action="call-pilgrim" data-phone="${escapeHtml(pilgrim.phone)}">${icon("phone")}${tr("callPilgrim")}</button>` : ""}
-        ${alert.responder && !mine && state.features.live ? `<button class="ghost" data-action="accept-alert" data-take-over="true" data-id="${id}">${tr("takeOver")}</button>` : ""}
+        ${alert.responder && !mine && !forMe && state.features.live ? `<button class="ghost" data-action="accept-alert" data-take-over="true" data-id="${id}">${tr("takeOver")}</button>` : ""}
         <button class="ghost" data-action="resolve-alert" data-id="${id}">${icon("check")}${tr("resolve")}</button>
+        ${alert.type === "medical" ? ambulanceButton("secondary") : ""}
       </div>
+      ${assignForm(alert)}
     </article>
+  `;
+}
+
+function ambulanceButton(style) {
+  return `<button class="${style} ambulance" data-action="call-ambulance">${icon("phone")}${state.lang === "ar" ? "الإسعاف" : "Ambulance"} ${AMBULANCE}</button>`;
+}
+
+function assignForm(alert) {
+  if (!state.features.assign || !["contractor", "admin"].includes(state.role)) return "";
+  const ar = state.lang === "ar";
+  const busy = (member) => state.alerts.filter((item) => !item.resolved && item.responder?.name === member.name && item.responder.role === member.role).length;
+  const members = state.team.filter((member) => member.campaignId === alert.campaignId && member.username !== state.username &&
+    !(alert.responder?.name === member.name && alert.responder.role === member.role));
+  if (!members.length) return "";
+  return `
+    <form class="assign" data-form="assign-alert">
+      <input type="hidden" name="id" value="${escapeHtml(alert.id)}" />
+      <select class="select" name="username" required aria-label="${ar ? "تكليف" : "Assign"}">
+        <option value="">${ar ? "تكليف شخص…" : "Assign someone…"}</option>
+        ${members.map((member) => `<option value="${escapeHtml(member.username)}">${escapeHtml(member.name)}، ${local(roles[member.role])}${busy(member) ? ` (${ar ? "عنده" : "has"} ${busy(member)})` : ""}</option>`).join("")}
+      </select>
+      <button class="secondary" type="submit">${ar ? "تكليف" : "Assign"}</button>
+    </form>
   `;
 }
 
@@ -1628,6 +1676,103 @@ function mapPanel() {
       <div class="map-list">
         ${places.map((place) => `<button class="${place.id === target?.id ? "chosen" : ""}" data-action="map-target" data-place="${escapeHtml(place.id)}"><span>${escapeHtml(place.name)}</span>${nearby ? `<strong>${distanceLabel(distanceKm(me, place))}</strong>` : ""}</button>`).join("")}
       </div>
+      <p class="map-credit">© OpenStreetMap</p>
+    </section>
+  `;
+}
+
+// ---- The team's map: open alerts, and where each pilgrim last opened the app.
+function groupMarks() {
+  const alerts = state.alerts.filter((alert) => !alert.resolved && alert.locationCoords);
+  const alerted = new Set(alerts.map((alert) => alert.ownerPhone));
+  return [
+    ...mock.pilgrims.filter((pilgrim) => pilgrim.lastPlace && !alerted.has(pilgrim.username)).map((pilgrim) => ({
+      id: `p:${pilgrim.username}`, name: local(pilgrim), phone: pilgrim.phone, ...pilgrim.lastPlace,
+      kind: Date.now() - Date.parse(pilgrim.lastPlace.capturedAt) > OLD_PLACE_MS ? "old" : "recent"
+    })),
+    ...alerts.map((alert) => ({
+      id: `a:${alert.id}`, name: alert.person, phone: mock.pilgrims.find((pilgrim) => pilgrim.username === alert.ownerPhone)?.phone,
+      ...alert.locationCoords, alert, kind: alert.responder || alert.stage > 0 ? "helped" : alert.type
+    }))
+  ];
+}
+
+// Pilgrims standing close together become one circle with a number. Alerts are never hidden inside one.
+function clusterMarks(marks, scale) {
+  const reach = 32 * scale; // Two circles closer than this would cover each other.
+  const alone = [];
+  let bundles = [];
+  for (const mark of marks) {
+    const item = { ...mark, point: mapPoint(mark) };
+    if (mark.alert || mark.id === state.groupMark) alone.push(item);
+    else bundles.push({ marks: [item], point: item.point });
+  }
+  // Joining two bundles moves their middle, so repeat until nothing touches.
+  for (let joined = true; joined;) {
+    joined = false;
+    const next = [];
+    for (const bundle of bundles) {
+      const near = next.find((other) => Math.hypot(other.point.x - bundle.point.x, other.point.y - bundle.point.y) < reach);
+      if (!near) { next.push(bundle); continue; }
+      const [a, b] = [near.marks.length, bundle.marks.length];
+      near.point = { x: (near.point.x * a + bundle.point.x * b) / (a + b), y: (near.point.y * a + bundle.point.y * b) / (a + b) };
+      near.marks = near.marks.concat(bundle.marks);
+      joined = true;
+    }
+    bundles = next;
+  }
+  return [
+    ...bundles.map(({ marks: list, point }) => list.length === 1 ? list[0]
+      : { id: "", count: list.length, kind: list.some((mark) => mark.kind === "recent") ? "recent" : "old", point }),
+    ...alone
+  ];
+}
+
+function groupMapPanel() {
+  if (!state.features.live) return "";
+  const ar = state.lang === "ar";
+  const marks = groupMarks().filter((mark) => distanceKm(mark, MAP_CENTRE) < 60);
+  const sites = window.AL_AHMAD_SITES || [];
+  const known = mapPlaces().filter((place) => place.kind === "hotel" || place.kind === "gathering");
+  const key = `group:${state.campaign?.id || ""}:${marks.length > 0}`;
+  if (!mapBox || key !== mapKey) {
+    mapKey = key;
+    mapBox = fitMap((marks.length ? marks : sites).map(mapPoint));
+  }
+  const scale = mapBox.width / 340;
+  const at = (point) => `translate(${point.x.toFixed(1)} ${point.y.toFixed(1)}) scale(${scale.toFixed(3)})`;
+  const chosen = marks.find((mark) => mark.id === state.groupMark);
+  const placed = marks.filter((mark) => !mark.alert).length;
+  const total = state.pilgrimsTotal || mock.pilgrims.length;
+  const missing = total - new Set([...mock.pilgrims.filter((pilgrim) => pilgrim.lastPlace).map((pilgrim) => pilgrim.username), ...marks.filter((mark) => mark.alert).map((mark) => mark.alert.ownerPhone)]).size;
+  const key_ = (kind, text) => `<span><i class="key ${kind}"></i>${text}</span>`;
+  return `
+    <section class="section panel stack map-panel">
+      <h2>${ar ? "خريطة المجموعة" : "Group map"}</h2>
+      <div class="map-frame">
+        <svg class="map" viewBox="${mapBox.x.toFixed(0)} ${mapBox.y.toFixed(0)} ${mapBox.width.toFixed(0)} ${(mapBox.width * MAP_RATIO).toFixed(0)}" role="img" aria-label="${ar ? `${marks.length - placed} بلاغات و${placed} حجاج على الخريطة` : `${marks.length - placed} alerts and ${placed} pilgrims on the map`}">
+          ${sites.filter((site) => site.area).map((site) => `<polygon class="map-area ${site.id}" points="${site.area.map(([lat, lng]) => { const p = mapPoint({ lat, lng }); return `${p.x.toFixed(0)},${p.y.toFixed(0)}`; }).join(" ")}" />`).join("")}
+          ${sites.map((site) => `<g class="map-site" transform="${at(mapPoint(site))}"><text>${escapeHtml(local(site))}</text></g>`).join("")}
+          ${known.map((place) => `<g class="map-mark ${place.kind}" transform="${at(mapPoint(place))}"><circle r="12" /><g class="map-symbol" transform="translate(-8 -8) scale(0.67)">${window.AL_AHMAD_ICONS?.[place.kind === "hotel" ? "building" : "users"] || ""}</g></g>`).join("")}
+          ${clusterMarks(marks, scale).map((mark) => `<g class="group-mark ${mark.kind} ${mark.id && mark.id === state.groupMark ? "chosen" : ""}" data-action="group-mark" data-mark="${escapeHtml(mark.id)}" data-x="${mark.point.x.toFixed(0)}" data-y="${mark.point.y.toFixed(0)}" transform="${at(mark.point)}">
+            ${mark.alert && mark.kind !== "helped" ? '<circle class="wave" r="13" />' : ""}<circle r="${mark.count ? 15 : mark.alert ? 13 : 8}" />${mark.count ? `<text class="count" y="5">${mark.count}</text>` : ""}</g>`).join("")}
+        </svg>
+        <div class="map-buttons">
+          <button data-action="map-zoom" data-by="0.6" aria-label="${ar ? "تكبير" : "Zoom in"}">+</button>
+          <button data-action="map-zoom" data-by="1.67" aria-label="${ar ? "تصغير" : "Zoom out"}">−</button>
+          <button data-action="map-reset" aria-label="${ar ? "إظهار الكل" : "Show everyone"}">${icon("users")}</button>
+        </div>
+      </div>
+      ${chosen ? `
+        <div class="chosen-mark">
+          <div><strong>${escapeHtml(chosen.name)}</strong><div>${ar ? "آخر موقع قبل" : "Last place"} ${chosen.capturedAt ? durationLabel(Math.max(0, Date.now() - Date.parse(chosen.capturedAt))) : "-"}${ar ? "" : " ago"}</div></div>
+          ${chosen.phone ? `<button class="secondary" data-action="call-pilgrim" data-phone="${escapeHtml(chosen.phone)}">${icon("phone")}${ar ? "اتصال" : "Call"}</button>` : ""}
+          <button class="secondary" data-action="map-route" data-lat="${chosen.lat}" data-lng="${chosen.lng}">${icon("navigation")}${ar ? "الطريق إليه" : "Route"}</button>
+        </div>` : ""}
+      <div class="map-key">
+        ${key_("medical", tr("medical"))}${key_("lost", ar ? "تائه" : "Lost")}${key_("helped", ar ? "في الطريق إليه" : "Being helped")}${key_("recent", ar ? "خلال ساعتين" : "Within 2 hours")}${key_("old", ar ? "أقدم" : "Older")}
+      </div>
+      <p class="muted">${ar ? "النقطة هي آخر مكان فتح فيه الحاج التطبيق، وقد يكون تحرك بعده." : "A dot is where the pilgrim last opened the app; they may have moved since."}${missing > 0 ? (ar ? ` بلا موقع: ${missing} من ${total}.` : ` No place: ${missing} of ${total}.`) : ""}</p>
       <p class="map-credit">© OpenStreetMap</p>
     </section>
   `;
@@ -1852,6 +1997,7 @@ function renderDashboard() {
     </section>
     ${enabled ? "" : pushNotificationPanel()}
     ${alertsPanel()}
+    ${groupMapPanel()}
     ${reportPanel()}
     ${locationPanel()}
     <section class="section grid">
@@ -2231,6 +2377,20 @@ async function handleClick(event) {
     mapBox = { x: mapBox.x + (mapBox.width - width) / 2, y: mapBox.y + ((mapBox.width - width) * MAP_RATIO) / 2, width };
     render();
   }
+  if (action === "call-ambulance") openExternal(phoneUrl("tel", AMBULANCE));
+  if (action === "map-reset") {
+    mapBox = null;
+    setState({ groupMark: "" });
+  }
+  if (action === "group-mark") {
+    if (Date.now() - mapDraggedAt < 300) return;
+    if (target.dataset.mark) setState({ groupMark: state.groupMark === target.dataset.mark ? "" : target.dataset.mark });
+    else if (mapBox) {
+      const width = Math.max(300, mapBox.width * 0.4);
+      mapBox = { x: Number(target.dataset.x) - width / 2, y: Number(target.dataset.y) - (width * MAP_RATIO) / 2, width };
+      render();
+    }
+  }
   if (action === "map-route") openExternal(walkingUrl(Number(target.dataset.lat), Number(target.dataset.lng)));
   if (action === "fill-place") {
     const input = target.closest("label").querySelector("input");
@@ -2425,6 +2585,20 @@ async function handleSubmit(event) {
       return;
     }
     await startSession({ ...payload, username: payload.username || username });
+  }
+
+  if (form.dataset.form === "assign-alert") {
+    const data = new FormData(form);
+    const payload = await apiRequest(`/alerts/${encodeURIComponent(data.get("id"))}/assign`, { method: "POST", body: JSON.stringify({ username: data.get("username") }) });
+    form.dataset.submitting = "false";
+    form.dataset.discardDraft = "true";
+    document.activeElement?.blur?.();
+    if (payload?.alert) receiveAlert(payload.alert);
+    setState({}, payload?.ok
+      ? (state.lang === "ar" ? "وصل التكليف. إذا لم يرد خلال دقيقتين يذهب البلاغ إلى الجميع." : "Assigned. Without an answer in two minutes the alert goes to everyone.")
+      : payload?.alert
+        ? (state.lang === "ar" ? "تغيّرت حالة البلاغ، راجعه الآن." : "The alert has changed. Check it again.")
+        : (state.lang === "ar" ? "لم يصل التكليف. تحقق من الشبكة وحاول مرة ثانية." : "Not assigned. Check the network and try again."));
   }
 
   if (form.dataset.form === "report-alert") {

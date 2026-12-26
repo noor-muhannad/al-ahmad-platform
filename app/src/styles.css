@@ -1015,6 +1015,103 @@ button:disabled {
   padding: 10px;
 }
 
+/* Group map */
+.map-site text {
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.group-mark {
+  --dot: var(--brand-2);
+  cursor: pointer;
+}
+
+.group-mark circle {
+  fill: var(--dot);
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.group-mark.old {
+  --dot: #7b8781;
+}
+
+.group-mark.lost {
+  --dot: var(--danger);
+}
+
+.group-mark.medical {
+  --dot: var(--medical);
+}
+
+.group-mark.helped {
+  --dot: var(--ok);
+}
+
+.group-mark.chosen circle {
+  stroke: var(--focus);
+  stroke-width: 4;
+}
+
+.group-mark .wave {
+  fill: none;
+  stroke: var(--dot);
+  stroke-width: 3;
+  animation: ripple 2.4s ease-out infinite;
+}
+
+.map .count {
+  fill: #fff;
+  stroke: none;
+  font-size: 14px;
+}
+
+.map-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.9rem;
+}
+
+.key {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--brand-2);
+}
+
+.key.old { background: #7b8781; }
+.key.lost { background: var(--danger); }
+.key.medical { background: var(--medical); }
+.key.helped { background: var(--ok); }
+
+.chosen-mark {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chosen-mark > div {
+  flex: 1 1 100%;
+}
+
+.chosen-mark button {
+  flex: 1;
+}
+
+.assign {
+  display: flex;
+  gap: 8px;
+}
+
+.assign .select {
+  flex: 1;
+  min-width: 0;
+}
+
 /* The team's board: colour says how urgent, the clock says how long. */
 .board-head p {
   margin: 0;

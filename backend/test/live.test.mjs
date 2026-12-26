@@ -99,6 +99,46 @@ test("a guide reports for a pilgrim and the last known place is used", async () 
   assert.equal((await s.db.query("SELECT count(*)::int AS n FROM last_places")).rows[0].n, 0);
 });
 
+test("an organizer assigns a guide; the pilgrim hears nothing until that guide accepts", async () => {
+  const pilgrim = await s.pilgrim(one);
+  const phone = connect(pilgrim.token);
+  await phone.ready();
+  await s.call(pilgrim.token, "POST", "/api/alerts", { id: "A-1", type: "medical" });
+  assert.equal((await s.call(people.hassan, "POST", "/api/alerts/A-1/assign", { username: "zainab" })).status, 403);
+  assert.equal((await s.call(people.boss, "POST", "/api/alerts/A-1/assign", { username: "outsider" })).data.error, "not_in_team");
+  const assigned = (await s.call(people.boss, "POST", "/api/alerts/A-1/assign", { username: "zainab" })).data.alert;
+  assert.deepEqual([assigned.assigned.name, assigned.responder, assigned.stage], ["zainab", null, 0]);
+  await s.call(people.zainab, "POST", "/api/alerts/A-1/accept", {});
+  assert.equal((await phone.until((event) => event.data?.responder)).data.responder.name, "zainab");
+  // Someone else is asked to replace her: no "take over" needed, because the organizer asked.
+  await s.call(people.boss, "POST", "/api/alerts/A-1/assign", { username: "hassan" });
+  assert.equal((await s.call(people.hassan, "POST", "/api/alerts/A-1/accept", {})).status, 200);
+  assert.equal((await s.call(people.boss, "POST", "/api/alerts/A-1/assign", { username: "hassan" })).data.error, "already_accepted");
+  phone.close();
+});
+
+test("a silent assigned guide does not hold the alert: it goes back to everyone", async () => {
+  const pilgrim = await s.pilgrim(one);
+  const boss = connect(people.boss);
+  await boss.ready();
+  await s.call(pilgrim.token, "POST", "/api/alerts", { id: "A-2", type: "lost" });
+  await s.call(people.boss, "POST", "/api/alerts/A-2/assign", { username: "hassan" });
+  const raised = await boss.until((event) => event.data?.id === "A-2" && event.data.escalatedAt);
+  assert.equal(raised.data.assigned, null);
+  boss.close();
+});
+
+test("a new place reaches the pilgrim's own team only", async () => {
+  const pilgrim = await s.pilgrim(one);
+  const [guide, stranger] = [connect(people.hassan), connect(people.outsider)];
+  await Promise.all([guide.ready(), stranger.ready()]);
+  await s.call(pilgrim.token, "POST", "/api/place", { locationCoords: { lat: 21.4, lng: 39.9, accuracy: 5, capturedAt: new Date().toISOString() } });
+  assert.equal((await guide.until((event) => event.event === "place")).data.username, pilgrim.username);
+  assert.ok(!stranger.events.some((event) => event.event === "place"));
+  guide.close();
+  stranger.close();
+});
+
 test("without Redis, live alerts still reach phones on the same server", async () => {
   const broken = await startServer({ REDIS_URL: "redis://127.0.0.1:1" });
   try {

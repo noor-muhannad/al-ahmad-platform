@@ -84,11 +84,12 @@ test("names, rooms and ids are shown as text, never as page code", async () => {
   const { app } = await phone();
   const html = app.run(`
     const evil = '"><img src=x onerror=alert(1)>';
-    mock.pilgrims = [{ id: evil, username: "p", ar: evil, en: evil, room: evil, illness: evil, medications: evil, gender: evil, phone: evil }];
+    mock.pilgrims = [{ id: evil, username: "p", ar: evil, en: evil, room: evil, illness: evil, medications: evil, gender: evil, phone: evil, lastPlace: { lat: 21.4, lng: 39.9, capturedAt: new Date().toISOString() } }];
+    state.groupMark = 'p:p'; state.team = [{ username: evil, name: evil, role: 'maleGuide', campaignId: '' }];
     mock.announcements = [{ id: evil, ar: evil, en: evil }];
     mock.schedules = [{ time: evil, ar: evil, en: evil }];
     state = { ...state, features: { live: true, cards: true }, role: "maleGuide", displayName: evil, alerts: [{ id: evil, ownerPhone: "p", type: "lost", person: evil, notes: evil, reportedBy: evil, responder: { name: evil, role: evil }, location: evil, stage: 0, createdAt: new Date().toISOString() }] };
-    renderPilgrims() + renderDashboard() + renderComms() + topbar() + progressView(state.alerts[0])`);
+    renderPilgrims() + renderDashboard() + alertCard(state.alerts[0]) + renderComms() + topbar() + progressView(state.alerts[0])`);
   assert.doesNotMatch(html, /<img src=x/);
 });
 
@@ -116,6 +117,8 @@ test("the alarm respects who is asked first", async () => {
   assert.equal(rings("admin", { audience: "team" }), false);
   assert.equal(rings("admin", { audience: "team", escalatedAt: "2026-01-01" }), true);
   assert.equal(rings("maleGuide", { audience: "team", responder: { name: "x" } }), false);
+  assert.equal(rings("maleGuide", { audience: "women", assigned: { username: "pil1" } }), true);
+  assert.equal(rings("femaleGuide", { audience: "team", assigned: { username: "other" } }), false);
 });
 
 test("the board puts unanswered medical alerts first, then the longest wait", async () => {
@@ -145,4 +148,24 @@ test("the nearest medical point and the direction are correct", async () => {
   assert.equal(app.run(`compassName(heading(${JSON.stringify(ARAFAT)}, ${JSON.stringify(HARAM)}))`), "الشمال الغربي");
   app.run("state.medical = { version: 0, source: '', points: [] }");
   assert.equal(app.run("nearestMedicalPanel()"), "");
+});
+
+test("the group map bundles pilgrims standing together but never hides an alert", async () => {
+  const { app } = await phone();
+  const result = JSON.parse(app.run(`
+    state.features = { live: true }; state.role = "contractor";
+    const now = new Date().toISOString();
+    mock.pilgrims = Array.from({ length: 30 }, (_, index) => ({ username: "u" + index, ar: "حاج", en: "p", lastPlace: { lat: 21.4 + index / 1e6, lng: 39.9, capturedAt: now } }));
+    state.alerts = [{ id: "X", ownerPhone: "u0", type: "medical", person: "حاج", stage: 0, resolved: false, locationCoords: { lat: 21.4, lng: 39.9, capturedAt: now }, createdAt: now }];
+    const marks = clusterMarks(groupMarks(), 50);
+    JSON.stringify({ alerts: marks.filter((mark) => mark.alert).length, bundled: marks.reduce((sum, mark) => sum + (mark.count || 0), 0) })`));
+  assert.deepEqual(result, { alerts: 1, bundled: 29 });
+});
+
+test("a medical alert offers the ambulance; a lost alert does not", async () => {
+  const { app } = await phone({ geolocation: answer(ARAFAT) });
+  await app.run('createAlert("lost")');
+  assert.doesNotMatch(app.html(), /call-ambulance/);
+  await app.run('createAlert("medical")');
+  assert.match(app.html(), /الإسعاف 997/);
 });
