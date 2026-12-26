@@ -148,6 +148,22 @@ test("suspending an account ends its session at once, and staff views are record
   assert.ok(entries.some((entry) => entry.action === "view_pilgrims" && entry.actor === "boss one"));
 });
 
+test("only the admin replaces the medical list, and wrong places are refused", async () => {
+  const good = { source: "وزارة الصحة", points: [{ name: "مستشفى تجريبي", lat: 21.41, lng: 39.89 }] };
+  assert.equal((await s.call(boss, "PUT", "/api/admin/medical-points", good)).status, 403);
+  assert.equal((await s.call(s.admin, "PUT", "/api/admin/medical-points", { ...good, points: [{ name: "x", lat: 39.89, lng: 21.41 }] })).status, 400);
+  const before = (await s.call(guide, "GET", "/api/state")).data.medicalVersion;
+  await s.call(s.admin, "PUT", "/api/admin/medical-points", good);
+  assert.equal((await s.call(guide, "GET", "/api/state")).data.medicalVersion, before + 1);
+  assert.deepEqual((await s.call(guide, "GET", "/api/places/medical")).data.points, good.points);
+  assert.equal((await s.call("", "GET", "/api/places/medical")).status, 401);
+});
+
+test("the admin sees the campaigns after signing in again; others see only their own", async () => {
+  assert.deepEqual((await s.call(s.admin, "GET", "/api/state")).data.campaigns.map((campaign) => campaign.id).sort(), [one, two].sort());
+  assert.equal((await s.call(boss, "GET", "/api/state")).data.campaigns, undefined);
+});
+
 test("push subscriptions accept only real browser push services", async () => {
   const keys = { p256dh: "a", auth: "b" };
   for (const endpoint of ["https://127.0.0.1/x", "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.test/x", "https://evil.test/?fcm.googleapis.com"]) {

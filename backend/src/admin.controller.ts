@@ -26,6 +26,11 @@ const Campaign = z.object({
   name: text(120), code: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{3,30}$/, "invalid_campaign_code"), hotel: text(200), gathering: text(200),
   hotelLatitude: coordinate(90), hotelLongitude: coordinate(180), gatheringLatitude: coordinate(90), gatheringLongitude: coordinate(180), active: z.boolean()
 }).partial();
+// Makkah and the holy sites only, so a swapped or mistyped number cannot send a pilgrim elsewhere.
+const MedicalList = z.object({
+  source: text(200).refine(Boolean, "source_required"),
+  points: z.array(z.object({ name: text(120).refine(Boolean, "name_required"), lat: z.number().min(21.2).max(21.6), lng: z.number().min(39.6).max(40.2) })).max(400)
+});
 const COLUMNS: Record<string, string> = {
   name: "name", code: "code", hotel: "hotel", gathering: "gathering", hotelLatitude: "hotel_lat", hotelLongitude: "hotel_lng",
   gatheringLatitude: "gathering_lat", gatheringLongitude: "gathering_lng", active: "active"
@@ -167,6 +172,14 @@ export class AdminController {
     await this.sessions.refresh(members.map((member) => member.id));
     await this.audit.write(user, "delete_campaign", row.code);
     return { ...(await this.campaigns()), accounts: (await this.page(user)).accounts };
+  }
+
+  @Put("medical-points") @Allow("admin")
+  async medicalPoints(@CurrentUser() user: User, @Body() body: unknown) {
+    const { points, source } = parse(MedicalList, body);
+    const row = await this.db.one("UPDATE medical_list SET version = version + 1, source = $1, points = $2, updated_at = now() RETURNING version", [source, JSON.stringify(points)]);
+    await this.audit.write(user, "replace_medical_points", `${points.length}`);
+    return { ok: true, version: row.version };
   }
 
   @Get("audit") @Allow("admin")

@@ -73,6 +73,11 @@ export class AppController {
     return this.states.forUser(user);
   }
 
+  @Get("places/medical")
+  async medical() {
+    return this.db.one("SELECT version, source, points FROM medical_list");
+  }
+
   // Sent when the pilgrim opens the app. Only the newest place is kept.
   @Post("place") @Allow("pilgrim") @HttpCode(200)
   async place(@CurrentUser() user: User, @Body() body: unknown) {

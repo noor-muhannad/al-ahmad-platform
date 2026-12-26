@@ -40,20 +40,23 @@ export class StateService {
   // The app's working data. Older finished alerts are left out so the reply stays small all season.
   async forUser(user: User) {
     const staff = STAFF.includes(user.role);
-    const [alerts, reads, profile, campaign, contacts, health] = await Promise.all([
+    const [alerts, reads, profile, campaign, contacts, health, medical, campaigns] = await Promise.all([
       this.alerts(user),
       this.db.many("SELECT announcement_id FROM announcement_reads WHERE account_id = $1", [user.id]),
       this.db.one("SELECT * FROM profiles WHERE account_id = $1", [user.id]),
       user.campaignId ? this.db.one("SELECT * FROM campaigns WHERE id = $1", [user.campaignId]) : undefined,
       this.contacts(user.campaignId, user.id),
-      this.db.one("SELECT illness, medications, password_hash IS NOT NULL AS has_password FROM accounts WHERE id = $1", [user.id])
+      this.db.one("SELECT illness, medications, password_hash IS NOT NULL AS has_password FROM accounts WHERE id = $1", [user.id]),
+      this.db.one("SELECT version FROM medical_list"),
+      user.role === "admin" ? this.db.many("SELECT * FROM campaigns ORDER BY active DESC, name") : undefined
     ]);
     const roster = staff ? await this.pilgrims(user, alerts.map((row) => row.account_id)) : null;
     if (staff) await this.audit.viewed(user, "view_pilgrims", user.campaignId || "all");
     const view = campaignView(campaign);
     return {
-      group: group(view), campaign: view,
-      features: { cards: true, pagedAccounts: true, live: true },
+      group: group(view), campaign: view, campaigns: campaigns?.map(campaignView),
+      features: { cards: true, pagedAccounts: true, live: true, medicalPoints: true },
+      medicalVersion: medical?.version ?? 0,
       pilgrims: roster?.list, pilgrimsTotal: roster?.total,
       contacts,
       currentAccount: {
