@@ -2,12 +2,16 @@ const STORAGE_KEY = "alAhmad.mvp.state";
 const SESSION_TOKEN_KEY = "alAhmad.session.token";
 const runtimeConfig = window.AL_AHMAD_CONFIG || {};
 const sameOriginApi = /^https?:$/.test(window.location.protocol) ? window.location.origin : "";
+// The local test API is only tried from a local test page, so real sign-ins never go to localhost.
+const isLocalPreview = ["localhost", "127.0.0.1"].includes(window.location.hostname) && Boolean(window.location.port);
+const API_TIMEOUT_MS = 15000;
+const FRESH_LOCATION_MS = 60 * 1000;
+const REPEAT_PRESS_MS = 2 * 60 * 1000;
 
 const APP_CONFIG = {
   supportEmail: runtimeConfig.supportEmail || "support@alahmad.app",
-  guidePhone: runtimeConfig.guidePhone || "+966500000000",
-  emergencySms: runtimeConfig.guidePhone || "+966500000000",
-  apiCandidates: [runtimeConfig.apiBaseUrl, sameOriginApi, "http://localhost:8787", "http://127.0.0.1:8787"].filter(Boolean),
+  guidePhone: runtimeConfig.guidePhone || "",
+  apiCandidates: [runtimeConfig.apiBaseUrl, sameOriginApi, ...(isLocalPreview ? ["http://localhost:8787", "http://127.0.0.1:8787"] : [])].filter(Boolean),
   hotelQuery: "Al Rasheed Hotel Baghdad Iraq",
   gatheringQuery: "Baghdad International Fair Iraq",
   privacyPolicyUrl: runtimeConfig.privacyPolicyUrl || "./privacy-policy.html"
@@ -110,7 +114,16 @@ const copy = {
     toastSaved: "تم الحفظ محلياً.",
     toastQueued: "تم تسجيل الإجراء محلياً كبديل احتياطي.",
     toastSynced: "تمت المزامنة بين الأجهزة.",
-    deleted: "تم حذف بيانات الرحلة المحلية."
+    deleted: "تم حذف بيانات الرحلة المحلية.",
+    alertPending: "لم يصل البلاغ بعد. سنرسله تلقائياً عند عودة الشبكة. أبقِ التطبيق مفتوحاً أو اتصل بالمرشد.",
+    alertSending: "جارٍ إرسال البلاغ…",
+    alertSent: "وصل بلاغك إلى فريق الحملة.",
+    alertRepeated: "بلاغك مسجّل. نحدّث موقعك الآن.",
+    callPilgrim: "اتصال بالحاج",
+    lastKnown: "آخر موقع معروف، وليس الحالي. عمره",
+    pressedAt: "ضُغط الزر الساعة",
+    noGuidePhone: "لم يُسجَّل رقم هاتف لفريق حملتك بعد.",
+    unsentLogout: "لديك بلاغ لم يُرسل بعد. إذا خرجت فلن يُرسل. هل تريد الخروج؟"
   },
   en: {
     appName: "Al Ahmad",
@@ -200,7 +213,16 @@ const copy = {
     toastSaved: "Saved locally.",
     toastQueued: "Action stored locally as fallback.",
     toastSynced: "Synced across devices.",
-    deleted: "Local trip data deleted."
+    deleted: "Local trip data deleted.",
+    alertPending: "Not delivered yet. It will be sent automatically when the network returns. Keep the app open or call your guide.",
+    alertSending: "Sending your alert…",
+    alertSent: "Your alert reached the campaign team.",
+    alertRepeated: "Your alert is registered. Updating your location now.",
+    callPilgrim: "Call pilgrim",
+    lastKnown: "Last known location, not the current one. Age:",
+    pressedAt: "Button pressed at",
+    noGuidePhone: "No phone number is registered for your campaign team yet.",
+    unsentLogout: "You have an alert that has not been sent. It will not be sent if you sign out. Sign out?"
   }
 };
 
@@ -302,6 +324,7 @@ const defaultState = {
   locationConsent: true,
   reads: [],
   alerts: [],
+  contacts: [],
   toast: "",
   profile: emptyProfile()
 };
@@ -318,7 +341,8 @@ function loadState() {
       ...defaultState,
       ...saved,
       online: navigator.onLine,
-      authToken: sessionStorage.getItem(SESSION_TOKEN_KEY) || "",
+      apiBaseUrl: "",
+      authToken: localStorage.getItem(SESSION_TOKEN_KEY) || sessionStorage.getItem(SESSION_TOKEN_KEY) || "",
       pendingActions: Array.isArray(saved.pendingActions)
         ? saved.pendingActions.map((item) => ({ ...item, ownerUsername: item.ownerUsername || saved.username || "" }))
         : [],
@@ -330,9 +354,15 @@ function loadState() {
 }
 
 function saveState() {
-  const { authToken, ...persisted } = state;
-  if (authToken) sessionStorage.setItem(SESSION_TOKEN_KEY, authToken);
-  else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  // Other people's records (accounts, campaigns) stay in memory only.
+  const { authToken, accounts, campaigns, ...persisted } = state;
+  // The session survives closing the app so the alert buttons still open offline.
+  // The admin account is the exception: its session ends with the tab.
+  const keep = state.role === "admin" ? sessionStorage : localStorage;
+  const clear = state.role === "admin" ? localStorage : sessionStorage;
+  clear.removeItem(SESSION_TOKEN_KEY);
+  if (authToken) keep.setItem(SESSION_TOKEN_KEY, authToken);
+  else keep.removeItem(SESSION_TOKEN_KEY);
   localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...persisted, toast: "" }));
 }
 
@@ -394,17 +424,14 @@ function isAdmin() {
   return state.role === "admin";
 }
 
-function queueToast() {
-  const queue = state.online ? state.syncQueue : state.syncQueue + 1;
-  setState({ syncQueue: queue }, state.online ? tr("toastSaved") : tr("toastQueued"));
-}
-
 async function apiRequest(path, options = {}) {
   const bases = state.apiBaseUrl ? [state.apiBaseUrl] : APP_CONFIG.apiCandidates;
   for (const base of bases) {
     try {
       const response = await fetch(`${base}${path}`, {
         ...options,
+        // A stalled connection must not block the retry.
+        signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(API_TIMEOUT_MS) : undefined,
         headers: {
           "Content-Type": "application/json",
           ...(state.authToken ? { Authorization: `Bearer ${state.authToken}` } : {}),
@@ -576,38 +603,75 @@ async function syncPushStatus() {
   if (registered && !state.pushEnabled) setState({ pushEnabled: true });
 }
 
-function queueRemoteAction(method, path, body) {
-  const ownerUsername = state.username;
-  const pendingActions = [...state.pendingActions.filter((item) => !(item.ownerUsername === ownerUsername && item.method === method && item.path === path)), {
-    id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    ownerUsername,
-    method,
-    path,
-    body,
-    createdAt: new Date().toISOString()
-  }];
-  setState({ pendingActions, syncQueue: pendingActions.filter((item) => item.ownerUsername === ownerUsername).length }, tr("toastQueued"));
+function ownPending(actions = state.pendingActions) {
+  return actions.filter((item) => item.ownerUsername === state.username);
 }
 
-async function flushPendingActions() {
-  if (!state.online || !state.authToken || !state.pendingActions.length) return false;
-  const remaining = [];
-  for (const item of state.pendingActions) {
-    if (item.ownerUsername !== state.username) {
-      remaining.push(item);
-      continue;
-    }
+function isAlertPost(item) {
+  return item.method === "POST" && item.path === "/alerts";
+}
+
+function setPending(pendingActions, toast) {
+  setState({ pendingActions, syncQueue: ownPending(pendingActions).length, alerts: mergePendingAlerts(state.alerts, pendingActions) }, toast);
+}
+
+// Every alert and every read receipt is its own entry. Only a repeated change to the same record is combined.
+function queueRemoteAction(method, path, body, toast = tr("toastQueued")) {
+  const replaces = (item) => item.ownerUsername === state.username && item.method === method && item.path === path &&
+    (method === "PUT" || path === "/profiles");
+  const previous = state.pendingActions.find(replaces);
+  setPending([...state.pendingActions.filter((item) => !replaces(item)), {
+    id: randomId(),
+    ownerUsername: state.username,
+    method,
+    path,
+    body: method === "PUT" && previous ? { ...previous.body, ...body } : body,
+    createdAt: new Date().toISOString()
+  }], toast);
+}
+
+// Server alerts, plus alerts from this phone that the server does not have yet.
+function mergePendingAlerts(alerts, pendingActions = state.pendingActions) {
+  const own = ownPending(pendingActions);
+  const waiting = own.filter(isAlertPost).map((item) => ({ ...item.body, ownerPhone: state.username, pending: true }));
+  const waitingIds = new Set(waiting.map((alert) => alert.id));
+  const patches = new Map(own.filter((item) => item.method === "PUT").map((item) => [item.path, item.body]));
+  return [
+    ...waiting,
+    ...alerts
+      .filter((alert) => !alert.pending && !waitingIds.has(alert.id))
+      .map((alert) => ({ ...alert, ...patches.get(`/alerts/${encodeURIComponent(alert.id)}`) }))
+  ];
+}
+
+let flushing = null;
+
+function flushPendingActions() {
+  if (!flushing) flushing = sendPendingActions().finally(() => { flushing = null; });
+  return flushing;
+}
+
+async function sendPendingActions() {
+  if (!state.authToken) return false;
+  for (const item of ownPending()) {
     const result = await apiRequest(item.path, { method: item.method, body: JSON.stringify(item.body) });
-    if (!result || result.__httpStatus) remaining.push(item);
+    if (!result) break; // No connection: keep the order and try again on the next cycle.
+    const status = result.__httpStatus;
+    const refused = [400, 403, 404, 409].includes(status) && result.error !== "password_change_required";
+    // An alert is never discarded. Other refused actions are, so they cannot fill the queue.
+    if (status && (isAlertPost(item) || !refused)) continue;
+    const remaining = state.pendingActions.filter((entry) => entry.id !== item.id);
+    if (Array.isArray(result.alerts)) state.alerts = result.alerts;
+    setPending(remaining, !status && isAlertPost(item) ? tr("alertSent") : "");
   }
-  const currentUserQueue = remaining.filter((item) => item.ownerUsername === state.username).length;
-  setState({ pendingActions: remaining, syncQueue: currentUserQueue }, currentUserQueue ? "" : tr("toastSynced"));
-  return currentUserQueue === 0;
+  return ownPending().length === 0;
 }
 
 async function syncFromServer(silent = true) {
   await flushPendingActions();
+  const syncingUser = state.username;
   const payload = await apiRequest("/state");
+  if (!state.auth || state.username !== syncingUser) return false;
   if (!payload || payload.__httpStatus) {
     if (!silent) setState({ serverOnline: false }, tr("toastQueued"));
     return false;
@@ -619,7 +683,8 @@ async function syncFromServer(silent = true) {
   const currentAccount = payload.currentAccount || {};
   setState(
     {
-      alerts: payload.alerts || state.alerts,
+      alerts: mergePendingAlerts(payload.alerts || state.alerts),
+      contacts: payload.contacts || [],
       reads: payload.reads || state.reads,
       accounts: Array.isArray(payload.accounts) ? payload.accounts : state.accounts,
       campaigns: Array.isArray(payload.campaigns) ? payload.campaigns : state.campaigns,
@@ -644,30 +709,44 @@ async function syncFromServer(silent = true) {
   return true;
 }
 
-async function pushAlert(alert) {
-  const payload = await apiRequest("/alerts", {
-    method: "POST",
-    body: JSON.stringify(alert)
-  });
-  if (payload?.alerts) {
-    setState({ alerts: payload.alerts, serverOnline: true, lastSyncAt: new Date().toISOString() }, tr("toastSynced"));
-    return true;
-  }
-  queueRemoteAction("POST", "/alerts", alert);
-  return false;
+async function updateAlertRemote(id, patch) {
+  const path = `/alerts/${encodeURIComponent(id)}`;
+  queueRemoteAction("PUT", path, patch, "");
+  // A cycle that already started works from the older list, so run one more after it.
+  if (flushing) await flushing;
+  await flushPendingActions();
+  return !ownPending().some((item) => item.path === path);
 }
 
-async function updateAlertRemote(id, patch) {
-  const payload = await apiRequest(`/alerts/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    body: JSON.stringify(patch)
-  });
-  if (payload?.alerts) {
-    setState({ alerts: payload.alerts, serverOnline: true, lastSyncAt: new Date().toISOString() }, tr("toastSynced"));
-    return true;
-  }
-  queueRemoteAction("PUT", `/alerts/${encodeURIComponent(id)}`, patch);
-  return false;
+function randomId() {
+  if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function guidePhone() {
+  return state.contacts[0]?.phone || APP_CONFIG.guidePhone;
+}
+
+function phoneUrl(scheme, phone, suffix = "") {
+  return `${scheme}:${String(phone).replace(/[^+\d]/g, "")}${suffix}`;
+}
+
+function clockTime(value) {
+  return new Date(value).toLocaleTimeString(state.lang === "ar" ? "ar" : "en", { hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+// Ready-made text so the SMS is useful without any typing.
+function smsBody() {
+  const ar = state.lang === "ar";
+  const own = state.alerts.find((alert) => !alert.resolved && alert.ownerPhone === state.username);
+  const place = currentLocation() || own?.locationCoords;
+  const name = state.displayName || state.username;
+  const kind = own ? (own.type === "medical" ? tr("medical") : tr("lost")) : (ar ? "أحتاج المساعدة" : "I need help");
+  const where = place
+    ? `${ar ? "موقعي" : "My location"}${place.capturedAt ? ` (${clockTime(place.capturedAt)})` : ""}: https://maps.google.com/?q=${place.lat.toFixed(5)},${place.lng.toFixed(5)}`
+    : (ar ? "الموقع غير متاح، اتصلوا بي." : "Location unavailable, please call me.");
+  return `${kind}. ${ar ? "الاسم" : "Name"}: ${name}. ${where}`;
 }
 
 function openExternal(url) {
@@ -696,31 +775,38 @@ function currentLocation() {
   return state.geoLocation;
 }
 
-function locateDevice() {
-  if (!state.locationConsent || !navigator.geolocation) {
-    setState({ locationStatus: "unavailable" }, tr("locationUnavailable"));
-    return Promise.resolve(null);
-  }
-  setState({ locationStatus: "locating" });
+function isFresh(location) {
+  return Boolean(location?.capturedAt) && Date.now() - Date.parse(location.capturedAt) < FRESH_LOCATION_MS;
+}
+
+function readPosition(options) {
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const geoLocation = {
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracy: Math.round(position.coords.accuracy),
-          capturedAt: new Date().toISOString()
-        };
-        setState({ geoLocation, locationStatus: "ready" }, tr("locationReady"));
-        resolve(geoLocation);
-      },
-      () => {
-        setState({ locationStatus: "unavailable" }, tr("locationUnavailable"));
-        resolve(null);
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+      (position) => resolve({
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: Math.round(position.coords.accuracy),
+        capturedAt: new Date(Math.min(position.timestamp || Date.now(), Date.now())).toISOString()
+      }),
+      () => resolve(null),
+      options
     );
   });
+}
+
+async function locateDevice() {
+  if (!state.locationConsent || !navigator.geolocation) {
+    setState({ locationStatus: "unavailable" }, tr("locationUnavailable"));
+    return null;
+  }
+  setState({ locationStatus: "locating" });
+  // GPS first; indoors or in dense crowds fall back to the network position.
+  const geoLocation = await readPosition({ enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }) ||
+    await readPosition({ enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 });
+  if (!state.locationConsent) return null;
+  if (geoLocation) setState({ geoLocation, locationStatus: "ready" }, tr("locationReady"));
+  else setState({ locationStatus: "unavailable" }, tr("locationUnavailable"));
+  return geoLocation;
 }
 
 function distanceKm(a, b) {
@@ -750,7 +836,7 @@ function locationPanel() {
   const status = state.locationStatus === "locating"
     ? tr("locating")
     : location
-      ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)} · ±${location.accuracy || 0} m`
+      ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)} · ±${location.accuracy || 0} m${location.capturedAt ? ` · ${clockTime(location.capturedAt)}` : ""}`
       : tr("locationUnavailable");
   return `
     <section class="panel stack">
@@ -867,17 +953,17 @@ function renderLogin() {
 
 function renderHome() {
   return `
-    <section class="hero">
+    <section class="grid">
+      <button class="danger full alert-button" data-action="quick-alert" data-type="lost">${tr("lost")}</button>
+      <button class="danger full alert-button" data-action="quick-alert" data-type="medical">${tr("medical")}</button>
+    </section>
+    ${alertsPanel()}
+    <section class="hero section">
       <h1>${tr("appName")}</h1>
       <p>${tr("tagline")}</p>
     </section>
     ${locationPanel()}
     ${groupJoinPanel()}
-    <section class="section grid">
-      <button class="danger full" data-action="quick-alert" data-type="lost">${tr("lost")}</button>
-      <button class="danger full" data-action="quick-alert" data-type="medical">${tr("medical")}</button>
-    </section>
-    ${alertsPanel()}
     ${announcementsPanel(true)}
     ${schedulePanel()}
   `;
@@ -915,6 +1001,9 @@ function alertCard(alert) {
   const stages = mock.alertStages[state.lang];
   const km = alert.locationCoords ? distanceKm(currentLocation(), alert.locationCoords) : null;
   const pilgrim = mock.pilgrims.find((item) => item.username === alert.ownerPhone);
+  const pressed = alert.pressedAt || (alert.pending ? alert.createdAt : "");
+  const locationAge = alert.locationCoords?.capturedAt && pressed ? Date.parse(pressed) - Date.parse(alert.locationCoords.capturedAt) : 0;
+  const deliveredLate = !alert.pending && pressed && Date.parse(alert.createdAt) - Date.parse(pressed) > REPEAT_PRESS_MS;
   return `
     <article class="alert-card ${alert.type === "medical" ? "medical" : ""}">
       <div class="split-row">
@@ -922,47 +1011,64 @@ function alertCard(alert) {
           <strong>${alert.type === "medical" ? tr("medical") : tr("lost")}</strong>
           <div class="muted small">${escapeHtml(alert.person)} · ${new Date(alert.createdAt).toLocaleString(state.lang === "ar" ? "ar" : "en")}</div>
           <div class="muted small">${escapeHtml(alert.location)}</div>
+          ${locationAge > REPEAT_PRESS_MS ? `<div class="chip warn">${tr("lastKnown")} ${durationLabel(locationAge)}</div>` : ""}
+          ${deliveredLate ? `<div class="chip warn">${tr("pressedAt")} ${clockTime(pressed)}</div>` : ""}
           ${isStaff() && pilgrim ? `<div class="muted small">${state.lang === "ar" ? "العمر" : "Age"}: ${pilgrim.age ?? "-"} · ${state.lang === "ar" ? "المرض" : "Illness"}: ${escapeHtml(pilgrim.illness || "-")} · ${state.lang === "ar" ? "الأدوية" : "Medications"}: ${escapeHtml(pilgrim.medications || "-")}</div>` : ""}
           ${isStaff() && pilgrim?.phone ? `<div class="muted small">${tr("phone")}: ${escapeHtml(pilgrim.phone)}</div>` : ""}
           ${km == null ? "" : `<div class="chip warn">${tr("distanceFromMe")}: ${distanceLabel(km)}</div>`}
         </div>
-        <span class="chip danger">${stages[alert.stage]}</span>
+        ${alert.pending ? "" : `<span class="chip danger">${stages[alert.stage]}</span>`}
       </div>
-      <div class="timeline">
+      ${alert.pending ? `<div class="offline-banner" role="alert">${tr("alertPending")}</div>` : `<div class="timeline">
         ${stages
           .map((stage, index) => `<div class="timeline-item ${index <= alert.stage ? "done" : ""}"><span class="dot"></span><span>${stage}</span></div>`)
           .join("")}
-      </div>
+      </div>`}
       <div class="status-row">
-        ${isStaff() && alert.stage < stages.length - 1 ? `<button class="secondary" data-action="advance-alert" data-id="${alert.id}">${tr("statusNext")}</button>` : ""}
-        ${isStaff() ? `<button class="primary" data-action="resolve-alert" data-id="${alert.id}">${tr("resolve")}</button>` : ""}
+        ${isStaff() && alert.stage < stages.length - 1 ? `<button class="secondary" data-action="advance-alert" data-id="${escapeHtml(alert.id)}">${tr("statusNext")}</button>` : ""}
+        ${isStaff() ? `<button class="primary" data-action="resolve-alert" data-id="${escapeHtml(alert.id)}">${tr("resolve")}</button>` : ""}
         ${isStaff() && alert.locationCoords ? `<button class="secondary" data-action="open-alert-map" data-lat="${alert.locationCoords.lat}" data-lng="${alert.locationCoords.lng}">${state.lang === "ar" ? "فتح مسار الوصول إلى الحاج" : "Open route to pilgrim"}</button>` : ""}
-        <button class="ghost" data-action="fallback-call">${tr("callGuide")}</button>
-        <button class="ghost" data-action="fallback-sms">${tr("smsFallback")}</button>
+        ${isStaff()
+          ? (pilgrim?.phone ? `<button class="ghost" data-action="call-pilgrim" data-phone="${escapeHtml(pilgrim.phone)}">${tr("callPilgrim")}</button>` : "")
+          : contactButtons("ghost")}
       </div>
     </article>
   `;
 }
 
+function durationLabel(milliseconds) {
+  const minutes = Math.round(milliseconds / 60000);
+  const ar = state.lang === "ar";
+  if (minutes < 60) return `${minutes} ${ar ? "دقيقة" : "min"}`;
+  return `${Math.round(minutes / 60)} ${ar ? "ساعة" : "h"}`;
+}
+
+function contactButtons(style) {
+  if (!guidePhone()) return `<div class="muted">${tr("noGuidePhone")}</div>`;
+  return `
+        <button class="${style}" data-action="fallback-call">${tr("callGuide")}</button>
+        <button class="${style}" data-action="fallback-sms">${tr("smsFallback")}</button>
+  `;
+}
+
 function renderEmergency() {
   return `
+    ${state.alerts.some((alert) => !alert.resolved) ? alertsPanel() : ""}
     <section class="panel stack">
       <h1 class="screen-title">${tr("emergency")}</h1>
       <p class="muted">${tr("alertStatus")}</p>
-      <label>
+      <form data-form="alert-notes"><label>
         <span class="label">${state.lang === "ar" ? "ملاحظات اختيارية" : "Optional notes"}</span>
         <textarea class="textarea" id="alertNotes" placeholder="${state.lang === "ar" ? "مثال: أنا قرب بوابة 79" : "Example: I am near Gate 79"}"></textarea>
-      </label>
+      </label></form>
       <div class="grid">
-        <button class="danger" data-action="create-alert" data-type="lost">${tr("lost")}</button>
-        <button class="danger" data-action="create-alert" data-type="medical">${tr("medical")}</button>
+        <button class="danger alert-button" data-action="create-alert" data-type="lost">${tr("lost")}</button>
+        <button class="danger alert-button" data-action="create-alert" data-type="medical">${tr("medical")}</button>
       </div>
       <div class="grid">
-        <button class="ghost" data-action="fallback-call">${tr("callGuide")}</button>
-        <button class="ghost" data-action="fallback-sms">${tr("smsFallback")}</button>
+        ${contactButtons("ghost")}
       </div>
     </section>
-    ${alertsPanel()}
   `;
 }
 
@@ -993,7 +1099,7 @@ function schedulePanel() {
     <section class="section stack">
       <h2>${tr("schedules")}</h2>
       ${mock.schedules
-        .map((item) => `<div class="card split-row"><strong>${item.time}</strong><span>${local(item)}</span></div>`)
+        .map((item) => `<div class="card split-row"><strong>${escapeHtml(item.time)}</strong><span>${escapeHtml(local(item))}</span></div>`)
         .join("")}
     </section>
   `;
@@ -1009,10 +1115,10 @@ function announcementsPanel(compact = false) {
           const read = state.reads.includes(item.id);
           return `<article class="card">
             <div class="split-row">
-              <div>${local(item)}</div>
+              <div>${escapeHtml(local(item))}</div>
               <span class="chip ${read ? "ok" : "warn"}">${read ? tr("read") : "New"}</span>
             </div>
-            <button class="mini-button" data-action="mark-read" data-id="${item.id}">${tr("markRead")}</button>
+            <button class="mini-button" data-action="mark-read" data-id="${escapeHtml(item.id)}">${tr("markRead")}</button>
           </article>`;
         })
         .join("")}
@@ -1113,8 +1219,7 @@ function renderDashboard() {
     ${locationPanel()}
     ${alertsPanel()}
     <section class="section grid">
-      <button class="secondary" data-action="fallback-sms">${tr("smsFallback")}</button>
-      <button class="secondary" data-action="fallback-call">${tr("callGuide")}</button>
+      ${contactButtons("secondary")}
     </section>
   `;
 }
@@ -1212,8 +1317,8 @@ function renderPilgrims() {
           return `<article class="card stack">
           <div class="split-row">
           <div>
-            <strong>${local(p)}</strong>
-            <div class="muted">${p.id} · ${state.lang === "ar" ? "غرفة" : "Room"} ${p.room}</div>
+            <strong>${escapeHtml(local(p))}</strong>
+            <div class="muted">${escapeHtml(p.id)} · ${state.lang === "ar" ? "غرفة" : "Room"} ${escapeHtml(p.room)}</div>
             <div class="muted">${state.lang === "ar" ? "العمر" : "Age"}: ${p.age ?? "-"} · ${state.lang === "ar" ? "الجنس" : "Gender"}: ${escapeHtml(p.gender || "-")}</div>
             <div class="muted">${state.lang === "ar" ? "المرض" : "Illness"}: ${escapeHtml(p.illness || "-")}</div>
             <div class="muted">${state.lang === "ar" ? "الأدوية" : "Medications"}: ${escapeHtml(p.medications || "-")}</div>
@@ -1395,26 +1500,59 @@ function renderScreen() {
   return appShell(screens[state.screen]());
 }
 
-async function createAlert(type, person) {
+async function createAlert(type) {
+  const notesForm = document.querySelector('[data-form="alert-notes"]');
   const notes = document.getElementById("alertNotes")?.value || "";
-  const location = state.locationConsent ? (currentLocation() || await locateDevice()) : null;
-  const alert = {
-    id: `AL-${Date.now()}`,
-    type,
-    person: person || (state.lang === "ar" ? state.profile.nameAr : state.profile.nameEn) || state.displayName || state.username,
-    notes,
-    stage: 0,
-    resolved: false,
-    location: location
-      ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}`
-      : state.lang === "ar"
-        ? "الموقع غير متاح - يحتاج اتصال هاتفي"
-        : "Location unavailable - phone contact required",
-    locationCoords: location ? { lat: location.lat, lng: location.lng, accuracy: location.accuracy || 0 } : null,
-    createdAt: new Date().toISOString()
-  };
-  setState({ alerts: [alert, ...state.alerts], screen: isStaff() ? "dashboard" : "emergency" }, tr("toastSaved"));
-  await pushAlert(alert);
+  if (notesForm) notesForm.dataset.discardDraft = "true";
+  document.activeElement?.blur?.();
+  const location = state.locationConsent ? currentLocation() : null;
+  const repeated = state.alerts.find((alert) =>
+    alert.type === type && !alert.resolved && alert.ownerPhone === state.username &&
+    Date.now() - Date.parse(alert.pressedAt || alert.createdAt) < REPEAT_PRESS_MS);
+  const id = repeated?.id || `AL-${randomId()}`;
+  if (repeated) {
+    setState({ screen: "emergency" }, tr("alertRepeated"));
+  } else {
+    state.screen = "emergency";
+    // Saved on the phone first, then sent at once. It never waits for GPS.
+    queueRemoteAction("POST", "/alerts", {
+      id,
+      type,
+      person: state.displayName || state.username,
+      notes,
+      stage: 0,
+      resolved: false,
+      location: location
+        ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}`
+        : state.lang === "ar"
+          ? "الموقع غير متاح بعد"
+          : "Location not available yet",
+      locationCoords: location ? { ...location } : null,
+      createdAt: new Date().toISOString()
+    }, tr("alertSending"));
+  }
+  window.scrollTo?.(0, 0);
+  const sending = flushPendingActions();
+  if (state.locationConsent && !(isFresh(location) && !repeated)) {
+    const fresh = await locateDevice();
+    if (fresh) await updateAlertLocation(id, fresh);
+  }
+  await sending;
+}
+
+async function updateAlertLocation(id, location) {
+  // Wait for a send that is under way; it may already be carrying this alert.
+  if (flushing) await flushing;
+  const locationCoords = { ...location };
+  const label = `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}`;
+  if (state.pendingActions.some((item) => isAlertPost(item) && item.body.id === id)) {
+    setPending(state.pendingActions.map((item) => isAlertPost(item) && item.body.id === id
+      ? { ...item, body: { ...item.body, locationCoords, location: label } }
+      : item), "");
+    await flushPendingActions();
+    return;
+  }
+  await updateAlertRemote(id, { locationCoords, location: label });
 }
 
 async function handleClick(event) {
@@ -1425,7 +1563,10 @@ async function handleClick(event) {
   if (action === "toggle-lang") setState({ lang: state.lang === "ar" ? "en" : "ar" });
   if (action === "toggle-senior") setState({ senior: !state.senior });
   if (action === "set-location") await locateDevice();
-  if (action === "screen") setState({ screen: target.dataset.screen });
+  if (action === "screen") {
+    setState({ screen: target.dataset.screen });
+    window.scrollTo?.(0, 0);
+  }
   if (action === "sync-server") syncFromServer(false);
   if (action === "enable-push") await enablePushNotifications();
   if (action === "disable-push") await disablePushNotifications();
@@ -1438,6 +1579,7 @@ async function handleClick(event) {
     }
   }
   if (action === "logout") {
+    if (ownPending().some(isAlertPost) && !confirm(tr("unsentLogout"))) return;
     if (isPushRole()) await disablePushNotifications();
     setState({
     auth: false,
@@ -1459,6 +1601,8 @@ async function handleClick(event) {
     pushEnabled: false,
     reads: [],
     alerts: [],
+    contacts: [],
+    geoLocation: null,
     joinedGroup: false,
     syncQueue: 0,
     screen: "home"
@@ -1498,8 +1642,9 @@ async function handleClick(event) {
     setState({ alerts }, tr("toastSaved"));
     updateAlertRemote(target.dataset.id, patch);
   }
-  if (action === "fallback-call") openExternal(`tel:${APP_CONFIG.guidePhone}`);
-  if (action === "fallback-sms") openExternal(`sms:${APP_CONFIG.emergencySms}`);
+  if (action === "fallback-call") openExternal(phoneUrl("tel", guidePhone()));
+  if (action === "fallback-sms") openExternal(phoneUrl("sms", guidePhone(), `?&body=${encodeURIComponent(smsBody())}`));
+  if (action === "call-pilgrim") openExternal(phoneUrl("tel", target.dataset.phone));
   if (action === "open-map") {
     const destination = target.dataset.map === "hotel" ? mock.group.hotel : mock.group.gathering;
     const query = target.dataset.map === "hotel"
@@ -1511,7 +1656,7 @@ async function handleClick(event) {
     const lat = Number(target.dataset.lat);
     const lng = Number(target.dataset.lng);
     if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      const origin = currentLocation() || await locateDevice();
+      const origin = isFresh(currentLocation()) ? currentLocation() : await locateDevice();
       openExternal(pilgrimDirectionsUrl(lat, lng, origin));
     }
   }
@@ -1608,6 +1753,7 @@ async function handleSubmit(event) {
       return;
     }
     form.reset();
+    if (payload.token) state.authToken = payload.token;
     setState({ mustChangePassword: false, screen: isAdmin() ? "accounts" : isStaff() ? "dashboard" : "home" }, state.lang === "ar" ? "تم تغيير كلمة المرور." : "Password changed.");
   }
 
@@ -1810,12 +1956,13 @@ syncPushStatus();
 
 window.addEventListener("online", async () => {
   setState({ online: true });
-  await syncFromServer(true);
+  if (state.auth) await syncFromServer(true);
   await syncPushStatus();
 });
 
 window.addEventListener("offline", () => setState({ online: false, serverOnline: false }));
 
 window.setInterval(() => {
-  if (state.auth && state.serverOnline) syncFromServer(true);
+  // Keep trying after a failed request: phones often report "online" on a dead network.
+  if (state.auth) syncFromServer(true);
 }, 8000);

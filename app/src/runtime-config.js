@@ -1,6 +1,6 @@
 window.AL_AHMAD_CONFIG = Object.freeze({
   apiBaseUrl: "",
   supportEmail: "support@alahmad.app",
-  guidePhone: "+966500000000",
+  guidePhone: "",
   privacyPolicyUrl: "./privacy-policy.html"
 });

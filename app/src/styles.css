@@ -283,6 +283,11 @@ button:disabled {
   padding: 12px 14px;
 }
 
+.alert-button {
+  min-height: 96px;
+  font-size: 1.6rem;
+}
+
 .primary {
   background: var(--brand);
   color: white;
@@ -480,6 +485,11 @@ button:disabled {
 .senior .select {
   min-height: 62px;
   font-size: 1.08rem;
+}
+
+.senior .alert-button {
+  min-height: 112px;
+  font-size: 1.6rem;
 }
 
 .empty {
