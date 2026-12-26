@@ -1,11 +1,11 @@
-const CACHE_NAME = "al-ahmad-app-v24";
+const CACHE_NAME = "al-ahmad-app-v25";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./src/runtime-config.js?v=24",
-  "./src/styles.css?v=24",
-  "./src/app.js?v=24",
+  "./src/runtime-config.js?v=25",
+  "./src/styles.css?v=25",
+  "./src/app.js?v=25",
   "./assets/icon.svg",
   "./assets/app-icon.png"
 ];
@@ -47,7 +47,7 @@ function networkFirstResponse(request) {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  const isApiRequest = ["/health", "/state", "/join-group", "/profiles", "/alerts", "/reads", "/account", "/push"]
+  const isApiRequest = ["/api", "/b", "/health", "/state", "/join-group", "/profiles", "/alerts", "/reads", "/account", "/push"]
     .some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`)) ||
     url.pathname.startsWith("/auth/") || url.pathname.startsWith("/admin/");
   if (isApiRequest) return;

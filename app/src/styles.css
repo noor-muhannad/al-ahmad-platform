@@ -539,3 +539,32 @@ button:disabled {
   }
 
 }
+
+.print-card {
+  margin: 0;
+  padding: 16px;
+  border: 2px solid var(--brand);
+  border-radius: 12px;
+  text-align: center;
+  break-inside: avoid;
+}
+
+.print-card img {
+  display: block;
+  width: min(220px, 100%);
+  margin: 10px auto;
+}
+
+@media print {
+  .topbar,
+  .bottom-nav,
+  .no-print,
+  .main > :not(.card-sheet) {
+    display: none !important;
+  }
+
+  .card-sheet {
+    border: 0;
+    box-shadow: none;
+  }
+}

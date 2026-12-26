@@ -11,7 +11,9 @@ const REPEAT_PRESS_MS = 2 * 60 * 1000;
 const APP_CONFIG = {
   supportEmail: runtimeConfig.supportEmail || "support@alahmad.app",
   guidePhone: runtimeConfig.guidePhone || "",
-  apiCandidates: [runtimeConfig.apiBaseUrl, sameOriginApi, ...(isLocalPreview ? ["http://localhost:8787", "http://127.0.0.1:8787"] : [])].filter(Boolean),
+  apiCandidates: runtimeConfig.apiBaseUrl
+    ? [runtimeConfig.apiBaseUrl]
+    : [sameOriginApi, ...(isLocalPreview ? ["http://localhost:8787", "http://127.0.0.1:8787"] : [])].filter(Boolean),
   hotelQuery: "Al Rasheed Hotel Baghdad Iraq",
   gatheringQuery: "Baghdad International Fair Iraq",
   privacyPolicyUrl: runtimeConfig.privacyPolicyUrl || "./privacy-policy.html"
@@ -325,6 +327,10 @@ const defaultState = {
   reads: [],
   alerts: [],
   contacts: [],
+  features: {},
+  hasPassword: true,
+  accountsTotal: 0,
+  pilgrimsTotal: 0,
   toast: "",
   profile: emptyProfile()
 };
@@ -685,6 +691,9 @@ async function syncFromServer(silent = true) {
     {
       alerts: mergePendingAlerts(payload.alerts || state.alerts),
       contacts: payload.contacts || [],
+      features: payload.features || {},
+      hasPassword: currentAccount.hasPassword ?? true,
+      pilgrimsTotal: payload.pilgrimsTotal ?? mock.pilgrims.length,
       reads: payload.reads || state.reads,
       accounts: Array.isArray(payload.accounts) ? payload.accounts : state.accounts,
       campaigns: Array.isArray(payload.campaigns) ? payload.campaigns : state.campaigns,
@@ -852,6 +861,121 @@ function locationPanel() {
   `;
 }
 
+let cardCode = "";
+let cardSheet = null;
+let accountQuery = "";
+
+function readCardLink() {
+  const code = new URLSearchParams(window.location.hash?.slice(1) || "").get("card");
+  if (!code) return;
+  cardCode = code;
+  // The code signs a pilgrim in, so it does not stay in the address bar or the history.
+  window.history?.replaceState?.(null, "", window.location.pathname);
+  signInWithCard();
+}
+
+let cardSignIn = null;
+
+function signInWithCard() {
+  if (!cardCode || cardSignIn) return cardSignIn;
+  cardSignIn = (async () => {
+    if (state.auth && isStaff() && !confirm(state.lang === "ar" ? "ستخرج من حسابك وتدخل بحساب الحاج صاحب البطاقة. هل تريد المتابعة؟" : "You will be signed out and signed in as the pilgrim on this card. Continue?")) {
+      cardCode = "";
+      return;
+    }
+    const payload = await apiRequest("/auth/card", { method: "POST", body: JSON.stringify({ card: cardCode }) });
+    if (!payload) {
+      setState({}, state.lang === "ar" ? "لا توجد شبكة. سندخل بالبطاقة تلقائياً عند عودتها." : "No network. The card will sign you in when it returns.");
+      return;
+    }
+    if (payload.token) {
+      cardCode = "";
+      await startSession(payload);
+    } else if (payload.__httpStatus !== 429 && payload.__httpStatus < 500) {
+      cardCode = "";
+      if (!state.auth) setState({}, state.lang === "ar" ? "هذه البطاقة لم تعد صالحة. اطلب بطاقة جديدة من المتعهد." : "This card is no longer valid. Ask your organizer for a new one.");
+    }
+  })().finally(() => { cardSignIn = null; });
+  return cardSignIn;
+}
+
+async function startSession(payload) {
+  const role = payload.role || "pilgrim";
+  setState({
+    auth: true,
+    authToken: payload.token,
+    username: payload.username,
+    displayName: payload.displayName || payload.username,
+    role,
+    mustChangePassword: Boolean(payload.mustChangePassword),
+    accounts: [],
+    campaigns: [],
+    campaign: null,
+    campaignId: "",
+    age: null,
+    gender: "",
+    illness: "",
+    medications: "",
+    phone: "",
+    profile: emptyProfile(),
+    reads: [],
+    alerts: [],
+    contacts: [],
+    geoLocation: null,
+    joinedGroup: false,
+    syncQueue: state.pendingActions.filter((item) => item.ownerUsername === payload.username).length,
+    screen: role === "admin" ? "accounts" : role === "pilgrim" ? "home" : "dashboard"
+  }, tr("toastSaved"));
+  await syncFromServer(true);
+  if (state.screen === "accounts") await loadAccounts();
+  await syncPushStatus();
+}
+
+function managesAccounts() {
+  return isAdmin() || (state.role === "contractor" && Boolean(state.features.cards));
+}
+
+// The new server sends accounts in pages; version 14 sends the whole list with the state.
+async function loadAccounts(more = false) {
+  if (!managesAccounts() || !state.features.pagedAccounts) return;
+  const offset = more ? state.accounts.length : 0;
+  const payload = await apiRequest(`/admin/accounts?${new URLSearchParams({ q: accountQuery, offset: String(offset) })}`);
+  if (payload?.accounts) setState({ accounts: more ? [...state.accounts, ...payload.accounts] : payload.accounts, accountsTotal: payload.total });
+}
+
+function showAccounts(payload, toast) {
+  if (!state.features.pagedAccounts) return setState({ accounts: payload.accounts || [] }, toast);
+  setState({}, toast);
+  return loadAccounts();
+}
+
+function cardPanel() {
+  if (!cardSheet) return "";
+  const ar = state.lang === "ar";
+  return `
+    <section class="panel stack card-sheet">
+      <h2>${escapeHtml(cardSheet.name)}</h2>
+      <div class="grid">
+        <figure class="print-card">
+          <strong>${ar ? "بطاقة الدخول" : "Sign-in card"}</strong>
+          <img src="${escapeHtml(cardSheet.cardQr)}" alt="" />
+          <figcaption>${ar ? "افتح كاميرا الهاتف ووجّهها إلى الرمز. احتفظ بالبطاقة ولا تعطها لأحد." : "Point your phone camera at the code. Keep this card private."}</figcaption>
+        </figure>
+        <figure class="print-card">
+          <strong>${ar ? "سوار الحاج" : "Wristband"}</strong>
+          <img src="${escapeHtml(cardSheet.wristbandQr)}" alt="" />
+          <figcaption>${ar ? "إذا وجدت هذا الحاج تائهاً، امسح الرمز واتصل بفريقه." : "If you find this pilgrim lost, scan the code to call their team."}<br /><span dir="ltr">Lost pilgrim? Scan to call the guide.</span></figcaption>
+        </figure>
+      </div>
+      <div class="status-row no-print">
+        <button class="primary" data-action="print-card">${ar ? "طباعة" : "Print"}</button>
+        <button class="secondary" data-action="close-card">${ar ? "إغلاق" : "Close"}</button>
+      </div>
+      <p class="muted no-print">${ar ? "اطبعيها الآن. رمز الدخول لا يظهر مرة ثانية، ويمكن إصدار بطاقة جديدة في أي وقت." : "Print it now. The sign-in code is not shown again, but you can issue a new card at any time."}</p>
+    </section>
+  `;
+}
+
 function appShell(content) {
   const dir = state.lang === "ar" ? "rtl" : "ltr";
   document.documentElement.lang = state.lang;
@@ -911,6 +1035,7 @@ function bottomNav() {
     ["comms", "◉", tr("comms")],
     ["privacy", "○", tr("privacy")]
   ];
+  if (managesAccounts()) staffTabs.splice(1, 0, ["accounts", "＋", tr("accounts")]);
   const adminTabs = [
     ["accounts", "▦", tr("accounts")],
     ["dashboard", "!", tr("dashboard")],
@@ -921,7 +1046,7 @@ function bottomNav() {
   ];
   const tabs = isAdmin() ? adminTabs : isStaff() ? staffTabs : pilgrimTabs;
   return `
-    <nav class="bottom-nav ${isAdmin() ? "admin-nav" : ""}" aria-label="Main">
+    <nav class="bottom-nav ${tabs.length > 5 ? "admin-nav" : ""}" aria-label="Main">
       ${tabs
         .map(([screen, icon, label]) => `<button class="tab ${state.screen === screen ? "active" : ""}" data-action="screen" data-screen="${screen}"><strong>${icon}</strong><span>${label}</span></button>`)
         .join("")}
@@ -946,7 +1071,7 @@ function renderLogin() {
         <input class="input" id="password" type="password" inputmode="text" autocomplete="current-password" minlength="4" maxlength="128" required />
       </label>
       <button class="primary full" type="submit">${tr("signIn")}</button>
-      <p class="muted small">${state.lang === "ar" ? "الحساب والدور تنشئهما مديرة المنصة." : "Your account and role are created by the platform admin."}</p>
+      <p class="muted small">${state.lang === "ar" ? "الحاج يدخل بمسح بطاقته بكاميرا الهاتف، دون اسم أو كلمة مرور." : "Pilgrims sign in by scanning their card with the phone camera. No name or password needed."}</p>
     </form>
   `);
 }
@@ -1171,7 +1296,7 @@ function renderProfile() {
         <button class="primary" type="submit">${tr("save")}</button>
       </form>
     </section>
-    ${passwordChangePanel(false)}
+    ${state.hasPassword ? passwordChangePanel(false) : ""}
     ${privacyPanel()}
   `;
 }
@@ -1211,7 +1336,7 @@ function renderDashboard() {
       <h1 class="screen-title">${tr("dashboard")}</h1>
       <div class="grid">
         <div class="card"><strong>${active.length}</strong><div class="muted">${tr("activeAlerts")}</div></div>
-        <div class="card"><strong>${mock.pilgrims.length}</strong><div class="muted">${tr("pilgrims")}</div></div>
+        <div class="card"><strong>${state.pilgrimsTotal || mock.pilgrims.length}</strong><div class="muted">${tr("pilgrims")}</div></div>
         <div class="card"><strong>${state.syncQueue}</strong><div class="muted">${tr("syncQueue")}</div></div>
       </div>
     </section>
@@ -1311,6 +1436,7 @@ function renderPilgrims() {
   return `
     <section class="panel stack">
       <h1 class="screen-title">${tr("pilgrims")}</h1>
+      ${state.pilgrimsTotal > mock.pilgrims.length ? `<p class="muted">${state.lang === "ar" ? `يظهر ${mock.pilgrims.length} من ${state.pilgrimsTotal}. ابحثي عن الباقين في شاشة الحسابات.` : `Showing ${mock.pilgrims.length} of ${state.pilgrimsTotal}. Search the accounts screen for the rest.`}</p>` : ""}
       ${mock.pilgrims
         .map((p) => {
           const latestLocation = state.alerts.find((alert) => alert.ownerPhone === p.username && alert.locationCoords)?.locationCoords;
@@ -1339,6 +1465,7 @@ function renderComms() {
 
 function roleOptions(selected) {
   return Object.entries(roles)
+    .filter(([value]) => isAdmin() || ["pilgrim", "maleGuide", "femaleGuide"].includes(value))
     .map(([value, label]) => `<option value="${value}" ${selected === value ? "selected" : ""}>${local(label)}</option>`)
     .join("");
 }
@@ -1368,8 +1495,8 @@ function passwordChangePanel(required = false) {
       </div>
       <form class="stack" data-form="change-password">
         <label><span class="label">${tr("currentPassword")}</span><input class="input" name="currentPassword" type="password" autocomplete="current-password" minlength="4" maxlength="128" required /></label>
-        <label><span class="label">${tr("newPassword")}</span><input class="input" name="newPassword" type="password" autocomplete="new-password" minlength="4" maxlength="128" required /></label>
-        <label><span class="label">${state.lang === "ar" ? "تأكيد كلمة المرور" : "Confirm password"}</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" minlength="4" maxlength="128" required /></label>
+        <label><span class="label">${tr("newPassword")}</span><input class="input" name="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
+        <label><span class="label">${state.lang === "ar" ? "تأكيد كلمة المرور" : "Confirm password"}</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required /></label>
         <button class="primary" type="submit">${tr("changePassword")}</button>
       </form>
     </section>
@@ -1377,27 +1504,33 @@ function passwordChangePanel(required = false) {
 }
 
 function renderAccounts() {
+  const paged = Boolean(state.features.pagedAccounts);
+  const pilgrimOptional = state.features.cards ? (state.lang === "ar" ? " (اختياري للحاج)" : " (optional for pilgrims)") : "";
+  const campaignField = (selected) => isAdmin()
+    ? `<label><span class="label">${state.lang === "ar" ? "الحملة" : "Campaign"}</span><select class="select" name="campaignId">${campaignOptions(selected)}</select></label>`
+    : "";
   return `
+    ${cardPanel()}
     <section class="panel stack">
       <div class="split-row">
         <div><h1 class="screen-title">${tr("accounts")}</h1><p class="muted">${state.lang === "ar" ? "إنتِ تنشئين اسم الدخول والباسورد وتحددين الدور." : "Create each login and assign its role here."}</p></div>
-        <span class="chip ok">${state.accounts.length}</span>
+        <span class="chip ok">${paged ? state.accountsTotal : state.accounts.length}</span>
       </div>
       <form class="stack" data-form="create-account">
         <h2>${tr("createAccount")}</h2>
         <div class="grid">
           <label><span class="label">${tr("displayName")}</span><input class="input" name="displayName" maxlength="100" required /></label>
-          <label><span class="label">${tr("username")}</span><input class="input" name="username" autocomplete="off" minlength="3" maxlength="60" required /></label>
+          <label><span class="label">${tr("username")}${pilgrimOptional}</span><input class="input" name="username" autocomplete="off" minlength="3" maxlength="60" ${pilgrimOptional ? "" : "required"} /></label>
           <label><span class="label">${tr("phone")}</span><input class="input" name="phone" type="tel" maxlength="30" inputmode="tel" /></label>
           <label>
-            <span class="label">${tr("password")}</span>
+            <span class="label">${tr("password")}${pilgrimOptional}</span>
             <div class="password-controls">
-              <input class="input" name="password" type="text" autocomplete="new-password" minlength="4" maxlength="128" required />
+              <input class="input" name="password" type="text" autocomplete="new-password" minlength="8" maxlength="128" ${pilgrimOptional ? "" : "required"} />
               <button class="secondary generate-button" type="button" data-action="generate-password" title="${tr("generatePassword")}">↻ <span>${tr("generatePassword")}</span></button>
             </div>
           </label>
           <label><span class="label">${tr("assignedRole")}</span><select class="select" name="role">${roleOptions("pilgrim")}</select></label>
-          <label><span class="label">${state.lang === "ar" ? "الحملة" : "Campaign"}</span><select class="select" name="campaignId">${campaignOptions("")}</select></label>
+          ${campaignField("")}
           <label><span class="label">${state.lang === "ar" ? "العمر (اختياري)" : "Age (optional)"}</span><input class="input" name="age" type="number" min="1" max="120" /></label>
           <label><span class="label">${state.lang === "ar" ? "الجنس (اختياري)" : "Gender (optional)"}</span><select class="select" name="gender">${genderOptions("")}</select></label>
           <label><span class="label">${state.lang === "ar" ? "المرض (اختياري)" : "Illness (optional)"}</span><input class="input" name="illness" maxlength="500" /></label>
@@ -1407,6 +1540,7 @@ function renderAccounts() {
       </form>
     </section>
     <section class="section stack">
+      ${paged ? `<form class="row" data-form="search-accounts"><input class="input" name="q" type="search" value="${escapeHtml(accountQuery)}" placeholder="${state.lang === "ar" ? "ابحثي بالاسم أو الهاتف" : "Search by name or phone"}" /><button class="secondary" type="submit">${state.lang === "ar" ? "بحث" : "Search"}</button></form>` : ""}
       ${state.accounts.map((account) => `
         <form class="card stack account-row" data-form="update-account" data-username="${escapeHtml(account.username)}">
           <div class="split-row">
@@ -1417,7 +1551,7 @@ function renderAccounts() {
             <label><span class="label">${tr("displayName")}</span><input class="input" name="displayName" maxlength="100" value="${escapeHtml(account.displayName)}" required /></label>
             <label><span class="label">${tr("phone")}</span><input class="input" name="phone" type="tel" maxlength="30" inputmode="tel" value="${escapeHtml(account.phone || "")}" /></label>
             <label><span class="label">${tr("assignedRole")}</span><select class="select" name="role">${roleOptions(account.role)}</select></label>
-            <label><span class="label">${state.lang === "ar" ? "الحملة" : "Campaign"}</span><select class="select" name="campaignId">${campaignOptions(account.campaignId || "")}</select></label>
+            ${campaignField(account.campaignId || "")}
             <label><span class="label">${state.lang === "ar" ? "العمر" : "Age"}</span><input class="input" name="age" type="number" min="1" max="120" value="${account.age ?? ""}" /></label>
             <label><span class="label">${state.lang === "ar" ? "الجنس" : "Gender"}</span><select class="select" name="gender">${genderOptions(account.gender || "")}</select></label>
             <label><span class="label">${state.lang === "ar" ? "المرض" : "Illness"}</span><input class="input" name="illness" maxlength="500" value="${escapeHtml(account.illness || "")}" /></label>
@@ -1425,7 +1559,7 @@ function renderAccounts() {
             <label>
               <span class="label">${tr("newPassword")}</span>
               <div class="password-controls">
-                <input class="input" name="password" type="text" autocomplete="new-password" minlength="4" maxlength="128" placeholder="${state.lang === "ar" ? "اتركيه فارغاً إذا ما تريدين تغييره" : "Leave blank to keep it"}" />
+                <input class="input" name="password" type="text" autocomplete="new-password" minlength="8" maxlength="128" placeholder="${state.lang === "ar" ? "اتركيه فارغاً إذا ما تريدين تغييره" : "Leave blank to keep it"}" />
                 <button class="secondary generate-button" type="button" data-action="generate-password" title="${tr("generatePassword")}">↻ <span>${tr("generatePassword")}</span></button>
               </div>
             </label>
@@ -1433,10 +1567,15 @@ function renderAccounts() {
           </div>
           <div class="status-row">
             <button class="secondary" type="submit">${tr("save")}</button>
+            ${state.features.cards && account.role === "pilgrim" && account.active ? `
+              <button class="primary" type="button" data-action="issue-card" data-username="${escapeHtml(account.username)}">${account.hasCard ? (state.lang === "ar" ? "بطاقة جديدة" : "New card") : (state.lang === "ar" ? "إصدار بطاقة وسوار" : "Issue card and wristband")}</button>
+              ${account.hasCard ? `<button class="ghost" type="button" data-action="lost-card" data-username="${escapeHtml(account.username)}">${state.lang === "ar" ? "البطاقة ضاعت" : "Card was lost"}</button>` : ""}
+            ` : ""}
             ${account.username === state.username ? "" : `<button class="danger" type="button" data-action="delete-account" data-username="${escapeHtml(account.username)}">${state.lang === "ar" ? "حذف الحساب" : "Delete account"}</button>`}
           </div>
         </form>
       `).join("") || `<div class="empty">${state.lang === "ar" ? "لا توجد حسابات." : "No accounts yet."}</div>`}
+      ${paged && state.accounts.length < state.accountsTotal ? `<button class="secondary full" data-action="more-accounts">${state.lang === "ar" ? "عرض المزيد" : "Show more"}</button>` : ""}
     </section>
     ${passwordChangePanel(false)}
   `;
@@ -1478,7 +1617,7 @@ function renderScreen() {
   if (isAdmin() && !["accounts", "dashboard", "groups", "pilgrims", "comms", "privacy"].includes(state.screen)) {
     state.screen = "accounts";
   }
-  if (isStaff() && !isAdmin() && !["dashboard", "groups", "pilgrims", "comms", "privacy"].includes(state.screen)) {
+  if (isStaff() && !isAdmin() && !["dashboard", "groups", "pilgrims", "comms", "privacy", ...(managesAccounts() ? ["accounts"] : [])].includes(state.screen)) {
     state.screen = "dashboard";
   }
   if (!isStaff() && !["home", "emergency", "journey", "library", "profile"].includes(state.screen)) {
@@ -1566,6 +1705,7 @@ async function handleClick(event) {
   if (action === "screen") {
     setState({ screen: target.dataset.screen });
     window.scrollTo?.(0, 0);
+    if (state.screen === "accounts") await loadAccounts();
   }
   if (action === "sync-server") syncFromServer(false);
   if (action === "enable-push") await enablePushNotifications();
@@ -1578,9 +1718,32 @@ async function handleClick(event) {
       input.select();
     }
   }
+  if (action === "more-accounts") await loadAccounts(true);
+  if (action === "print-card") window.print();
+  if (action === "close-card") {
+    cardSheet = null;
+    render();
+  }
+  if (action === "issue-card" || action === "lost-card") {
+    const lost = action === "lost-card";
+    const replacing = target.textContent.trim() !== (state.lang === "ar" ? "إصدار بطاقة وسوار" : "Issue card and wristband");
+    const question = lost
+      ? (state.lang === "ar" ? "سنلغي البطاقة القديمة ونخرج هاتف الحاج من التطبيق. لن يعمل زر «أنا تائه» لديه حتى يمسح البطاقة الجديدة. متابعة؟" : "The old card stops working and the pilgrim's phone is signed out. The lost button will not work until the new card is scanned. Continue?")
+      : (state.lang === "ar" ? "ستتوقف البطاقة القديمة ويبقى هاتف الحاج داخل التطبيق. متابعة؟" : "The old card stops working. The pilgrim's phone stays signed in. Continue?");
+    if (replacing && !confirm(question)) return;
+    const payload = await apiRequest(`/admin/accounts/${encodeURIComponent(target.dataset.username)}/card`, { method: "POST", body: JSON.stringify({ lost }) });
+    if (payload?.cardQr) {
+      cardSheet = payload;
+      await loadAccounts();
+      render();
+      window.scrollTo?.(0, 0);
+    } else setState({}, state.lang === "ar" ? "تعذر إصدار البطاقة." : "Could not issue the card.");
+  }
   if (action === "logout") {
     if (ownPending().some(isAlertPost) && !confirm(tr("unsentLogout"))) return;
     if (isPushRole()) await disablePushNotifications();
+    if (state.features.cards) await apiRequest("/auth/logout", { method: "POST", body: "{}" });
+    cardSheet = null;
     setState({
     auth: false,
     authToken: "",
@@ -1613,7 +1776,7 @@ async function handleClick(event) {
     const ok = confirm(state.lang === "ar" ? `حذف حساب ${username} وجميع بياناته نهائياً؟` : `Permanently delete ${username} and all account data?`);
     if (!ok) return;
     const payload = await apiRequest(`/admin/accounts/${encodeURIComponent(username)}`, { method: "DELETE" });
-    if (payload?.ok) setState({ accounts: payload.accounts || [] }, state.lang === "ar" ? "تم حذف الحساب." : "Account deleted.");
+    if (payload?.ok) showAccounts(payload, state.lang === "ar" ? "تم حذف الحساب." : "Account deleted.");
     else setState({}, state.lang === "ar" ? "تعذر حذف الحساب." : "Could not delete the account.");
   }
   if (action === "delete-campaign") {
@@ -1703,33 +1866,12 @@ async function handleSubmit(event) {
       setState({ username }, payload?.error === "account_locked" ? tr("accountLocked") : tr("loginFailed"));
       return;
     }
-    const role = payload.role || "pilgrim";
-    const accountUsername = payload.username || username;
-    setState({
-      auth: true,
-      authToken: payload.token,
-      username: accountUsername,
-      displayName: payload.displayName || username,
-      role,
-      mustChangePassword: Boolean(payload.mustChangePassword),
-      accounts: [],
-      campaigns: [],
-      campaign: null,
-      campaignId: "",
-      age: null,
-      gender: "",
-      illness: "",
-      medications: "",
-      phone: "",
-      profile: emptyProfile(),
-      reads: [],
-      alerts: [],
-      joinedGroup: false,
-      syncQueue: state.pendingActions.filter((item) => item.ownerUsername === accountUsername).length,
-      screen: role === "admin" ? "accounts" : role === "pilgrim" ? "home" : "dashboard"
-    }, tr("toastSaved"));
-    await syncFromServer(true);
-    await syncPushStatus();
+    await startSession({ ...payload, username: payload.username || username });
+  }
+
+  if (form.dataset.form === "search-accounts") {
+    accountQuery = String(new FormData(form).get("q") || "").trim();
+    await loadAccounts();
   }
 
   if (form.dataset.form === "change-password") {
@@ -1747,7 +1889,7 @@ async function handleSubmit(event) {
     });
     if (!payload?.ok) {
       const message = payload?.error === "weak_password"
-        ? (state.lang === "ar" ? "كلمة المرور يجب أن تكون 4 أحرف على الأقل." : "Password must be at least 4 characters.")
+        ? (state.lang === "ar" ? "كلمة المرور يجب أن تكون 8 أحرف على الأقل وغير شائعة." : "Password must have at least 8 characters and not be a common one.")
         : (state.lang === "ar" ? "كلمة المرور الحالية غير صحيحة." : "Current password is incorrect.");
       setState({}, message);
       return;
@@ -1767,7 +1909,7 @@ async function handleSubmit(event) {
         phone: data.get("phone"),
         password: data.get("password"),
         role: data.get("role"),
-        campaignId: data.get("campaignId"),
+        campaignId: data.get("campaignId") ?? undefined,
         age: data.get("age"),
         gender: data.get("gender"),
         illness: data.get("illness"),
@@ -1777,12 +1919,12 @@ async function handleSubmit(event) {
     if (!payload?.ok) {
       const message = payload?.error === "username_exists"
         ? (state.lang === "ar" ? "اسم المستخدم موجود مسبقاً." : "That username already exists.")
-        : (state.lang === "ar" ? "تحققي من الاسم والباسورد؛ الباسورد 4 أحرف على الأقل." : "Check the details; passwords need at least 4 characters.");
+        : (state.lang === "ar" ? "تحققي من الاسم والباسورد؛ الباسورد 8 أحرف على الأقل." : "Check the details; passwords need at least 8 characters.");
       setState({}, message);
       return;
     }
     form.reset();
-    setState({ accounts: payload.accounts || [] }, tr("accountCreated"));
+    showAccounts(payload, tr("accountCreated"));
   }
 
   if (form.dataset.form === "update-account") {
@@ -1794,7 +1936,7 @@ async function handleSubmit(event) {
         displayName: data.get("displayName"),
         phone: data.get("phone"),
         role: data.get("role"),
-        campaignId: data.get("campaignId"),
+        campaignId: data.get("campaignId") ?? undefined,
         age: data.get("age"),
         gender: data.get("gender"),
         illness: data.get("illness"),
@@ -1804,11 +1946,11 @@ async function handleSubmit(event) {
       })
     });
     if (!payload?.ok) {
-      setState({}, state.lang === "ar" ? "تعذر تحديث الحساب. الباسورد الجديد يجب أن يكون 4 أحرف على الأقل." : "Could not update the account. New passwords need at least 4 characters.");
+      setState({}, state.lang === "ar" ? "تعذر تحديث الحساب. الباسورد الجديد يجب أن يكون 8 أحرف على الأقل." : "Could not update the account. New passwords need at least 8 characters.");
       return;
     }
     form.dataset.discardDraft = "true";
-    setState({ accounts: payload.accounts || [] }, tr("accountUpdated"));
+    showAccounts(payload, tr("accountUpdated"));
   }
 
   if (form.dataset.form === "create-campaign") {
@@ -1954,6 +2096,9 @@ if ("serviceWorker" in navigator) {
 
 if (state.auth && !state.authToken) state.auth = false;
 render();
+readCardLink();
+if (state.auth) syncFromServer(true).then(() => { if (state.screen === "accounts") loadAccounts(); });
+window.addEventListener("hashchange", readCardLink);
 syncPushStatus();
 
 window.addEventListener("online", async () => {
@@ -1966,5 +2111,6 @@ window.addEventListener("offline", () => setState({ online: false, serverOnline:
 
 window.setInterval(() => {
   // Keep trying after a failed request: phones often report "online" on a dead network.
+  if (cardCode) signInWithCard();
   if (state.auth) syncFromServer(true);
 }, 8000);

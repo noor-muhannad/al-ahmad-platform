@@ -69,6 +69,7 @@ export async function openApp({ api, storage = memoryStorage(), geolocation = ()
     fetch: api
   });
   vm.runInContext(await readFile(new URL("src/app.js", root), "utf8"), context);
+  await new Promise((resolve) => setTimeout(resolve, 20)); // Let the first sync finish.
   return {
     html: () => root_.innerHTML,
     run: (code) => vm.runInContext(code, context),
