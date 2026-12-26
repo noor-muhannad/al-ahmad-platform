@@ -1,17 +1,17 @@
 importScripts("./src/outbox.js");
 
-const CACHE_NAME = "al-ahmad-app-v28";
+const CACHE_NAME = "al-ahmad-app-v29";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./src/runtime-config.js?v=28",
-  "./src/styles.css?v=28",
-  "./src/app.js?v=28",
-  "./src/icons.js?v=28",
-  "./src/outbox.js?v=28",
-  "./src/sites.js?v=28",
-  "./src/voice.js?v=28",
+  "./src/runtime-config.js?v=29",
+  "./src/styles.css?v=29",
+  "./src/app.js?v=29",
+  "./src/icons.js?v=29",
+  "./src/outbox.js?v=29",
+  "./src/sites.js?v=29",
+  "./src/voice.js?v=29",
   "./assets/app-icon-192.png",
   "./assets/fonts/plex-arabic-400.woff2",
   "./assets/fonts/plex-arabic-700.woff2",

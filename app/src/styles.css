@@ -536,6 +536,15 @@ button:disabled {
   font-weight: 700;
 }
 
+.trial-banner {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 2px dashed var(--gold);
+  border-radius: 8px;
+  font-weight: 700;
+  text-align: center;
+}
+
 .toast {
   position: fixed;
   inset-inline: 14px;

@@ -164,6 +164,23 @@ test("the admin sees the campaigns after signing in again; others see only their
   assert.equal((await s.call(boss, "GET", "/api/state")).data.campaigns, undefined);
 });
 
+test("places older than thirty days are erased; the alert and newer places stay", async () => {
+  const [old, fresh] = [await s.pilgrim(one), await s.pilgrim(one)];
+  const locationCoords = { lat: 21.35, lng: 39.98, accuracy: 7, capturedAt: new Date().toISOString() };
+  for (const [person, id] of [[old, "R-old"], [fresh, "R-new"]]) {
+    await s.call(person.token, "POST", "/api/alerts", { id, type: "lost", locationCoords });
+    await s.call(person.token, "POST", "/api/place", { locationCoords });
+  }
+  await s.db.query("UPDATE alerts SET created_at = now() - interval '31 days' WHERE id = 'R-old'");
+  await s.db.query("UPDATE last_places SET captured_at = now() - interval '31 days' WHERE account_id = (SELECT account_id FROM alerts WHERE id = 'R-old')");
+  await s.restart();
+  const rows = (await s.db.query("SELECT id, lat, location, person FROM alerts WHERE id LIKE 'R-%' ORDER BY id")).rows;
+  assert.deepEqual(rows.map((row) => row.lat), [21.35, null]);
+  assert.equal(rows[1].location, "");
+  assert.ok(rows[1].person);
+  assert.equal((await s.db.query("SELECT count(*)::int AS n FROM last_places p JOIN alerts a USING (account_id) WHERE a.id LIKE 'R-%'")).rows[0].n, 1);
+});
+
 test("push subscriptions accept only real browser push services", async () => {
   const keys = { p256dh: "a", auth: "b" };
   for (const endpoint of ["https://127.0.0.1/x", "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.test/x", "https://evil.test/?fcm.googleapis.com"]) {

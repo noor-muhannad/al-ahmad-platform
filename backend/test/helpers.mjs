@@ -21,10 +21,13 @@ export async function startServer(extraEnv = {}) {
     PATH: process.env.PATH, PORT: String(port), DATABASE_URL: url.href, REDIS_URL: redisUrl, PUBLIC_URL: "https://hajj.test",
     DATA_KEY: randomBytes(32).toString("base64"), ADMIN_USERNAME: "admin", ADMIN_PASSWORD: "First-start-1", ...extraEnv
   };
-  const child = spawn(process.execPath, ["dist/main.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  child.stderr.on("data", (chunk) => { output += chunk; });
+  let child;
+  const launch = () => {
+    child = spawn(process.execPath, ["dist/main.js"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { output += chunk; });
+  };
+  launch();
   const base = `http://127.0.0.1:${port}`;
   // Each server gets its own client address, so attempt counters in Redis never mix between tests.
   const address = `10.${randomBytes(3).join(".")}`;
@@ -36,11 +39,19 @@ export async function startServer(extraEnv = {}) {
     const raw = await response.text();
     return { status: response.status, raw, headers: response.headers, data: raw.startsWith("{") ? JSON.parse(raw) : null };
   };
-  for (let attempt = 0; ; attempt += 1) {
+  const waitUntilReady = async () => {
+    for (let attempt = 0; ; attempt += 1) {
     if (await call("", "GET", "/api/health").then((result) => result.status === 200, () => false)) break;
     if (attempt > 100 || child.exitCode !== null) throw new Error(`Server did not start:\n${output}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+    }
+  };
+  await waitUntilReady();
+  const quit = async () => {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve()));
+  };
+  const restart = async () => { await quit(); launch(); await waitUntilReady(); await new Promise((resolve) => setTimeout(resolve, 300)); };
   const db = new pg.Pool({ connectionString: url.href, max: 2 });
   db.on("error", () => {}); // The database is dropped while a connection may still be closing.
   const login = (username, password = "Staff-pass-1") => call("", "POST", "/api/auth/login", { username, password });
@@ -56,11 +67,10 @@ export async function startServer(extraEnv = {}) {
   const scan = (url_) => call("", "POST", "/api/auth/card", { card: url_.split("#card=")[1] });
   const pilgrim = async (campaignId, extra = {}) => { const username = await add("pilgrim", campaignId, extra); return { username, token: (await scan((await card(username)).cardUrl)).data.token }; };
   const stop = async () => {
-    child.kill("SIGTERM");
-    await new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve()));
+    await quit();
     await db.end();
     await root.query(`DROP DATABASE ${name} WITH (FORCE)`);
     await root.end();
   };
-  return { base, call, login, first, admin, campaign, add, card, scan, pilgrim, db, stop, output: () => output };
+  return { base, call, login, first, admin, campaign, add, card, scan, pilgrim, db, stop, restart, output: () => output };
 }

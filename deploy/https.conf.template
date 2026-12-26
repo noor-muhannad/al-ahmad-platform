@@ -1,0 +1,27 @@
+# Production: HTTPS with a Let's Encrypt certificate. ${DOMAIN} is filled in when the container starts.
+map $http_upgrade $connection_upgrade { default upgrade; "" ""; }
+map $arg_v $app_cache { default "public, max-age=31536000, immutable"; "" "no-cache"; }
+
+upstream alahmad_api {
+    server api:8080;
+    keepalive 64;
+}
+
+server {
+    listen 80;
+    server_name ${DOMAIN};
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+    ssl_certificate /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:tls:20m;
+    ssl_session_timeout 1d;
+    include /etc/nginx/app.inc;
+}

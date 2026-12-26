@@ -1261,6 +1261,7 @@ function appShell(content) {
       ${topbar()}
       <main class="main">
         ${!state.online && !(ownPending().some(isAlertPost) && !isStaff()) ? `<div class="offline-banner">${icon("cloud-off")}<span>${tr("offlineNote")}</span></div>` : ""}
+        ${runtimeConfig.trial ? `<div class="trial-banner">${state.lang === "ar" ? "نسخة تجريبية. لا تكتب معلومات حقيقية، ولا تعتمد عليها في حالة طارئة." : "Trial copy. Do not enter real information or rely on it in an emergency."}</div>` : ""}
         ${content}
       </main>
       <div class="toast" role="status">${state.toast ? `<span>${escapeHtml(state.toast)}</span>` : ""}</div>
@@ -2376,6 +2377,10 @@ async function handleClick(event) {
     const width = Math.min(60000, Math.max(300, mapBox.width * Number(target.dataset.by)));
     mapBox = { x: mapBox.x + (mapBox.width - width) / 2, y: mapBox.y + ((mapBox.width - width) * MAP_RATIO) / 2, width };
     render();
+  }
+  if (action === "call-ambulance" && runtimeConfig.trial) {
+    setState({}, state.lang === "ar" ? "نسخة تجريبية: لا يتصل الزر بالإسعاف هنا." : "Trial copy: this button does not call the ambulance.");
+    return;
   }
   if (action === "call-ambulance") openExternal(phoneUrl("tel", AMBULANCE));
   if (action === "map-reset") {

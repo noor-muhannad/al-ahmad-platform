@@ -15,12 +15,14 @@ import { ErrorFilter } from "./errors";
 import { Live } from "./live.service";
 import { migrate } from "./migrate";
 import { PushController, PushService } from "./push.service";
+import { Retention } from "./retention.service";
 import { StateService } from "./state.service";
+import { serveWeb } from "./web";
 import { WristbandController } from "./wristband.controller";
 
 @Module({
   controllers: [AppController, AuthController, AdminController, PushController, WristbandController],
-  providers: [Db, Cache, Audit, Sessions, StateService, PushService, Live, Alerts, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_FILTER, useClass: ErrorFilter }]
+  providers: [Db, Cache, Audit, Sessions, StateService, PushService, Live, Alerts, Retention, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_FILTER, useClass: ErrorFilter }]
 })
 class AppModule {}
 
@@ -36,6 +38,7 @@ async function main() {
     if (!reply.getHeader("cache-control")) reply.header("Cache-Control", "no-store");
   });
   app.enableShutdownHooks();
+  if (config.webDir) await serveWeb(app.getHttpAdapter().getInstance() as any, config.webDir);
   app.get(Live).attach(app.getHttpServer());
   await app.listen(config.port, "0.0.0.0");
 }

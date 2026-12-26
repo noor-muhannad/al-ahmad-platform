@@ -10,7 +10,11 @@ export const config = {
   redisUrl: required("REDIS_URL"),
   // 32 random bytes in base64. Losing it makes the sealed health fields unreadable.
   dataKey: Buffer.from(required("DATA_KEY"), "base64"),
-  publicUrl: required("PUBLIC_URL").replace(/\/+$/, ""),
+  // Render gives the site address by itself.
+  publicUrl: (process.env.PUBLIC_URL || required("RENDER_EXTERNAL_URL")).replace(/\/+$/, ""),
+  // Set only when one container serves both the app and the API (the trial copy).
+  webDir: process.env.WEB_DIR || "",
+  locationDays: Number(process.env.LOCATION_RETENTION_DAYS || 30),
   // How long an alert waits for "I am on my way" before the whole team and the admin are told.
   escalateSeconds: Number(process.env.ESCALATE_SECONDS || 120),
   poolSize: Number(process.env.DB_POOL_SIZE || 20),
