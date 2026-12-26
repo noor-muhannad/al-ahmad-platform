@@ -50,7 +50,7 @@ test("a card signs the pilgrim in, a new card stops the old one, and a lost card
 
 test("wrong passwords block the guesser, not the owner", async () => {
   await s.add("maleGuide", one, { username: "victim" });
-  const attacker = { "X-Forwarded-For": "203.0.113.9" };
+  const attacker = { "X-Forwarded-For": `198.51.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` };
   const tries = await Promise.all(Array.from({ length: 20 }, () => s.call("", "POST", "/api/auth/login", { username: "victim", password: "wrong" }, attacker)));
   assert.equal(tries.filter((result) => result.status === 401).length, 8);
   assert.equal((await s.login("victim")).status, 200);

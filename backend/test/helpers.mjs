@@ -42,6 +42,7 @@ export async function startServer(extraEnv = {}) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const db = new pg.Pool({ connectionString: url.href, max: 2 });
+  db.on("error", () => {}); // The database is dropped while a connection may still be closing.
   const login = (username, password = "Staff-pass-1") => call("", "POST", "/api/auth/login", { username, password });
   const first = (await login("admin", "First-start-1")).data.token;
   const admin = (await call(first, "POST", "/api/auth/change-password", { currentPassword: "First-start-1", newPassword: "Second-pass-2" })).data.token;

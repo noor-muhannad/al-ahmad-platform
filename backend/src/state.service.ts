@@ -44,7 +44,7 @@ export class StateService {
       this.db.one("SELECT * FROM profiles WHERE account_id = $1", [user.id]),
       user.campaignId ? this.db.one("SELECT * FROM campaigns WHERE id = $1", [user.campaignId]) : undefined,
       this.contacts(user.campaignId, user.id),
-      this.db.one("SELECT illness, medications FROM accounts WHERE id = $1", [user.id])
+      this.db.one("SELECT illness, medications, password_hash IS NOT NULL AS has_password FROM accounts WHERE id = $1", [user.id])
     ]);
     const roster = staff ? await this.pilgrims(user, alerts.map((row) => row.account_id)) : null;
     if (staff) await this.audit.viewed(user, "view_pilgrims", user.campaignId || "all");
@@ -56,7 +56,7 @@ export class StateService {
       contacts,
       currentAccount: {
         username: user.username, displayName: user.displayName, phone: user.phone, role: user.role, campaignId: user.campaignId, age: user.age,
-        gender: user.gender, illness: open(health?.illness), medications: open(health?.medications), mustChangePassword: user.mustChangePassword
+        gender: user.gender, illness: open(health?.illness), medications: open(health?.medications), mustChangePassword: user.mustChangePassword, hasPassword: health?.has_password
       },
       announcements, schedules,
       alerts: alerts.map(alertView),

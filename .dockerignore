@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/.env
+.git
+app/android
+app/ios
+app/output
+app/www
+website
