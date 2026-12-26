@@ -48,6 +48,35 @@ test("the trial copy may allow four characters, with a limit on guesses for the 
   } finally { await trial.stop(); }
 });
 
+test("any text is a valid name, and it can sign in, be edited and be deleted", async () => {
+  for (const username of ["علي حسن (أبو محمد)", "noor@example.com", "حاج 🕋 #1", "a", "..", "a/b?c=%2F&d", "'; DROP TABLE accounts; --", "<img src=x onerror=alert(1)>", "ع".repeat(100)]) {
+    const made = await s.call(s.admin, "POST", "/api/admin/accounts", { username: `  ${username} `, displayName: username, role: "maleGuide", campaignId: one, password: "Staff-pass-1" });
+    assert.equal(made.status, 201, `${username}: ${made.raw}`);
+    assert.equal(made.data.accounts.find((account) => account.username === made.data.username)?.displayName, username);
+    assert.equal((await s.login(username.toUpperCase())).status, 200, username);
+    const path = `/api/admin/accounts/${/^\.+$/.test(username) ? "%20" : ""}${encodeURIComponent(made.data.username)}`;
+    assert.equal((await s.call(s.admin, "PUT", path, { displayName: `${username.slice(0, 90)} @2` })).status, 200, username);
+    assert.equal((await s.call(s.admin, "DELETE", path)).status, 200, username);
+  }
+});
+
+test("blank, too long and repeated names are refused with their own reason", async () => {
+  const add = async (username, displayName = "x", role = "maleGuide") =>
+    (await s.call(s.admin, "POST", "/api/admin/accounts", { username, displayName, role, campaignId: one, password: "Staff-pass-1" })).data.error;
+  for (const blank of ["   ", "\u200b", "\u0000", "\u200d"]) {
+    assert.equal(await add(blank), "username_required");
+    assert.equal(await add(blank, "x", "pilgrim"), "username_required");
+    assert.equal(await add("someone", blank), "display_name_required");
+  }
+  assert.equal(await add(""), "username_required");
+  assert.equal(await add("x".repeat(101)), "username_too_long");
+  assert.equal(await add("someone", "x".repeat(101)), "display_name_too_long");
+  assert.equal(await add("Repeat@Example.com"), undefined);
+  assert.equal(await add("  repeat@example.COM "), "username_exists");
+  assert.equal(await add("\u200fحاج مكرر"), undefined);
+  assert.equal(await add("حاج مكرر"), "username_exists");
+});
+
 test("a card signs the pilgrim in, a new card stops the old one, and a lost card closes the session", async () => {
   const username = await s.add("pilgrim", one);
   const first = await s.card(username);

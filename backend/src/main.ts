@@ -28,8 +28,9 @@ class AppModule {}
 
 async function main() {
   await migrate();
+  // maxParamLength: a name of 100 characters takes up to 900 in an address.
   // Exactly one proxy (Nginx) stands in front and sets X-Forwarded-For.
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ trustProxy: (_address: string, hop: number) => hop === 0, bodyLimit: 64 * 1024 }), { logger: ["error", "warn", "log"] });
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ trustProxy: (_address: string, hop: number) => hop === 0, bodyLimit: 64 * 1024, routerOptions: { maxParamLength: 2000 } }), { logger: ["error", "warn", "log"] });
   app.setGlobalPrefix("api", { exclude: [{ path: "b/:code", method: RequestMethod.GET }] });
   // The website is served from the same address. Only the installed phone apps need to be listed.
   app.enableCors({ origin: config.allowedOrigins, methods: ["GET", "POST", "PUT", "DELETE"], allowedHeaders: ["Content-Type", "Authorization"] });

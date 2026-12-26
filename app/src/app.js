@@ -442,14 +442,19 @@ function isEditingForm() {
   return Boolean(form && form.dataset.submitting !== "true" && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName));
 }
 
+let toastCount = 0;
+
 function setState(next, toast) {
   const before = state.alerts;
-  state = { ...state, ...next, toast: toast || "" };
+  // A background refresh has no message of its own, so it leaves the one on screen until its time ends.
+  state = { ...state, ...next, toast: toast || state.toast };
   if (next.alerts) noticeAlertChanges(before, state.alerts);
   saveState();
   if (!isEditingForm()) render();
   if (toast) {
+    const shown = ++toastCount;
     window.setTimeout(() => {
+      if (shown !== toastCount) return; // A newer message is on screen and gets its full time.
       state.toast = "";
       saveState();
       if (!isEditingForm()) render();
@@ -473,6 +478,40 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+// Browsers drop "." and ".." from an address, so such a name is sent with a space that the server trims.
+function accountPath(username) {
+  return `/admin/accounts/${/^\.+$/.test(username) ? "%20" : ""}${encodeURIComponent(username)}`;
+}
+
+// The same rule as the server: any text, but not blank and not longer than 100 characters.
+function accountNameError(displayName, username) {
+  const blank = (value) => !/[^\s\p{Default_Ignorable_Code_Point}\p{Cc}]/u.test(value);
+  if (blank(displayName)) return "display_name_required";
+  if (displayName.trim().length > 100) return "display_name_too_long";
+  if (username && blank(username)) return "username_required";
+  if (username.trim().length > 100) return "username_too_long";
+  return "";
+}
+
+function accountError(payload) {
+  const ar = state.lang === "ar";
+  const messages = {
+    username_exists: ["اسم المستخدم مستخدم من قبل. اختاري اسماً آخر.", "That username is already taken. Choose another one."],
+    username_required: ["اكتبي اسم المستخدم. لا يكفي أن يكون مسافات فقط.", "Enter a username. Spaces alone are not enough."],
+    username_too_long: ["اسم المستخدم طويل. الحد الأقصى 100 حرف.", "The username is too long. The limit is 100 characters."],
+    display_name_required: ["اكتبي الاسم الكامل. لا يكفي أن يكون مسافات فقط.", "Enter the full name. Spaces alone are not enough."],
+    display_name_too_long: ["الاسم الكامل طويل. الحد الأقصى 100 حرف.", "The full name is too long. The limit is 100 characters."],
+    invalid_age: ["العمر يجب أن يكون رقماً من 1 إلى 120.", "Age must be a number from 1 to 120."],
+    invalid_campaign: ["الحملة المختارة غير موجودة. اختاري حملة أخرى.", "That campaign does not exist. Choose another one."],
+    role_not_allowed: ["لا تملكين صلاحية إعطاء هذا الدور.", "You are not allowed to give this role."],
+    cannot_restrict_current_admin: ["لا يمكن إيقاف حسابك أو تغيير دوره وأنتِ داخلة به.", "You cannot suspend or change the role of the account you are using."],
+    not_found: ["هذا الحساب لم يعد موجوداً.", "That account no longer exists."]
+  };
+  if (!payload) return ar ? "لا يوجد اتصال بالخادم. حاولي مرة أخرى." : "No connection to the server. Try again.";
+  if (payload.error === "weak_password") return weakPassword(payload);
+  return messages[payload.error]?.[ar ? 0 : 1] || (ar ? "تعذر حفظ الحساب. حاولي مرة أخرى." : "Could not save the account. Try again.");
 }
 
 function generatePassword() {
@@ -1342,7 +1381,7 @@ function renderLogin() {
       <h2>${tr("login")}</h2>
       <label>
         <span class="label">${tr("username")}</span>
-        <input class="input" id="username" type="text" autocomplete="username" maxlength="60" value="${escapeHtml(state.username)}" required />
+        <input class="input" id="username" type="text" autocomplete="username" maxlength="100" value="${escapeHtml(state.username)}" required />
       </label>
       <label>
         <span class="label">${tr("password")}</span>
@@ -2190,7 +2229,7 @@ function renderAccounts() {
         <h2>${tr("createAccount")}</h2>
         <div class="grid">
           <label><span class="label">${tr("displayName")}</span><input class="input" name="displayName" maxlength="100" required /></label>
-          <label><span class="label">${tr("username")}${pilgrimOptional}</span><input class="input" name="username" autocomplete="off" minlength="3" maxlength="60" ${pilgrimOptional ? "" : "required"} /></label>
+          <label><span class="label">${tr("username")}${pilgrimOptional}</span><input class="input" name="username" autocomplete="off" maxlength="100" ${pilgrimOptional ? "" : "required"} /></label>
           <label><span class="label">${tr("phone")}</span><input class="input" name="phone" type="tel" maxlength="30" inputmode="tel" /></label>
           <label>
             <span class="label">${tr("password")}${pilgrimOptional}</span>
@@ -2466,7 +2505,7 @@ async function handleClick(event) {
       ? (state.lang === "ar" ? "سنلغي البطاقة القديمة ونخرج هاتف الحاج من التطبيق. لن يعمل زر «أنا تائه» لديه حتى يمسح البطاقة الجديدة. متابعة؟" : "The old card stops working and the pilgrim's phone is signed out. The lost button will not work until the new card is scanned. Continue?")
       : (state.lang === "ar" ? "ستتوقف البطاقة القديمة ويبقى هاتف الحاج داخل التطبيق. متابعة؟" : "The old card stops working. The pilgrim's phone stays signed in. Continue?");
     if (replacing && !confirm(question)) return;
-    const payload = await apiRequest(`/admin/accounts/${encodeURIComponent(target.dataset.username)}/card`, { method: "POST", body: JSON.stringify({ lost }) });
+    const payload = await apiRequest(`${accountPath(target.dataset.username)}/card`, { method: "POST", body: JSON.stringify({ lost }) });
     if (payload?.cardQr) {
       cardSheet = payload;
       await loadAccounts();
@@ -2511,7 +2550,7 @@ async function handleClick(event) {
     const username = target.dataset.username;
     const ok = confirm(state.lang === "ar" ? `حذف حساب ${username} وجميع بياناته نهائياً؟` : `Permanently delete ${username} and all account data?`);
     if (!ok) return;
-    const payload = await apiRequest(`/admin/accounts/${encodeURIComponent(username)}`, { method: "DELETE" });
+    const payload = await apiRequest(accountPath(username), { method: "DELETE" });
     if (payload?.ok) showAccounts(payload, state.lang === "ar" ? "تم حذف الحساب." : "Account deleted.");
     else setState({}, state.lang === "ar" ? "تعذر حذف الحساب." : "Could not delete the account.");
   }
@@ -2573,8 +2612,8 @@ async function handleClick(event) {
     }
     localStorage.removeItem(STORAGE_KEY);
     sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    state = { ...defaultState, toast: tr("deleted") };
-    render();
+    state = { ...defaultState };
+    setState({}, tr("deleted"));
   }
 }
 
@@ -2664,6 +2703,11 @@ async function handleSubmit(event) {
 
   if (form.dataset.form === "create-account") {
     const data = new FormData(form);
+    const nameError = accountNameError(data.get("displayName"), data.get("username"));
+    if (nameError) {
+      setState({}, accountError({ error: nameError }));
+      return;
+    }
     const payload = await apiRequest("/admin/accounts", {
       method: "POST",
       body: JSON.stringify({
@@ -2680,11 +2724,7 @@ async function handleSubmit(event) {
       })
     });
     if (!payload?.ok) {
-      const message = payload?.error === "username_exists"
-        ? (state.lang === "ar" ? "اسم المستخدم موجود مسبقاً." : "That username already exists.")
-        : payload?.error === "weak_password" ? weakPassword(payload)
-        : (state.lang === "ar" ? "تحققي من المعلومات المكتوبة." : "Check the details.");
-      setState({}, message);
+      setState({}, accountError(payload));
       return;
     }
     form.reset();
@@ -2694,7 +2734,12 @@ async function handleSubmit(event) {
   if (form.dataset.form === "update-account") {
     const data = new FormData(form);
     const username = form.dataset.username;
-    const payload = await apiRequest(`/admin/accounts/${encodeURIComponent(username)}`, {
+    const nameError = accountNameError(data.get("displayName"), "");
+    if (nameError) {
+      setState({}, accountError({ error: nameError }));
+      return;
+    }
+    const payload = await apiRequest(accountPath(username), {
       method: "PUT",
       body: JSON.stringify({
         displayName: data.get("displayName"),
@@ -2710,7 +2755,7 @@ async function handleSubmit(event) {
       })
     });
     if (!payload?.ok) {
-      setState({}, payload?.error === "weak_password" ? weakPassword(payload) : state.lang === "ar" ? "تعذر تحديث الحساب." : "Could not update the account.");
+      setState({}, accountError(payload));
       return;
     }
     form.dataset.discardDraft = "true";

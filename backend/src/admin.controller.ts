@@ -9,7 +9,7 @@ import { Db } from "./db.service";
 import { ApiError, parse } from "./errors";
 import { hashPassword, hashToken, open, randomToken, seal } from "./security";
 import { campaignView } from "./state.service";
-import { age, coordinate, newPassword, normalizeUsername, role, text } from "./validation";
+import { age, cleanName, coordinate, displayName, newPassword, normalizeUsername, role, text } from "./validation";
 
 const PAGE = 50;
 // An organizer runs the pilgrims and guides of one campaign. Organizers and admins are made by the admin only.
@@ -17,10 +17,10 @@ const ORGANIZER_MANAGES: Role[] = ["pilgrim", "maleGuide", "femaleGuide"];
 
 const emptyToUndefined = (value: unknown) => (value === "" || value === null ? undefined : value);
 const Fields = {
-  displayName: text(100), phone: text(30), role, campaignId: text(80), age, gender: z.enum(["", "male", "female"], "invalid_gender"),
+  displayName, phone: text(30), role, campaignId: text(80), age, gender: z.enum(["", "male", "female"], "invalid_gender"),
   illness: text(500), medications: text(500), password: z.preprocess(emptyToUndefined, newPassword.optional()), active: z.boolean()
 };
-const NewAccount = z.object({ ...Fields, username: z.string().max(200) }).partial();
+const NewAccount = z.object({ ...Fields, username: z.string() }).partial();
 const AccountPatch = z.object(Fields).partial();
 const Campaign = z.object({
   name: text(120), code: z.string().trim().toUpperCase().regex(/^[A-Z0-9-]{3,30}$/, "invalid_campaign_code"), hotel: text(200), gathering: text(200),
@@ -61,9 +61,11 @@ export class AdminController {
     if (!newRole) throw new ApiError(400, "invalid_role");
     if (!input.displayName) throw new ApiError(400, "display_name_required");
     // Pilgrims sign in with a card, so their username is made for them and a password is optional.
-    const username = !input.username?.trim() && newRole === "pilgrim" ? `haj-${randomInt(10_000_000, 99_999_999)}` : normalizeUsername(input.username || "");
-    if (!username) throw new ApiError(400, "invalid_username");
-    if (newRole !== "pilgrim" && !input.password) throw new ApiError(400, "weak_password");
+    const typed = input.username || (newRole === "pilgrim" ? `haj-${randomInt(10_000_000, 99_999_999)}` : "");
+    if (!cleanName(typed)) throw new ApiError(400, "username_required");
+    const username = normalizeUsername(typed);
+    if (!username) throw new ApiError(400, "username_too_long");
+    if (newRole !== "pilgrim" && !input.password) throw new ApiError(400, "weak_password", { min: config.passwordLength });
     if (user.role === "contractor" && !ORGANIZER_MANAGES.includes(newRole)) throw new ApiError(403, "role_not_allowed");
     const campaignId = await this.campaignFor(user, input.campaignId || "");
     const row = await this.db.one(
@@ -80,11 +82,10 @@ export class AdminController {
   async update(@CurrentUser() user: User, @Param("username") username: string, @Body() body: unknown) {
     const target = await this.target(user, username);
     const input = parse(AccountPatch, body);
-    if (input.displayName === "") throw new ApiError(400, "display_name_required");
     if (target.id === user.id && ((input.active === false) || (input.role && input.role !== "admin"))) throw new ApiError(409, "cannot_restrict_current_admin");
     if (user.role === "contractor" && input.role && !ORGANIZER_MANAGES.includes(input.role)) throw new ApiError(403, "role_not_allowed");
     const nextRole = input.role || target.role;
-    if (nextRole !== "pilgrim" && !target.password_hash && !input.password) throw new ApiError(400, "weak_password");
+    if (nextRole !== "pilgrim" && !target.password_hash && !input.password) throw new ApiError(400, "weak_password", { min: config.passwordLength });
     const campaignId = input.campaignId === undefined || user.role === "contractor" ? target.campaign_id : await this.campaignFor(user, input.campaignId);
     const pick = <T>(value: T | undefined, current: T) => (value === undefined ? current : value);
     await this.db.pool.query(

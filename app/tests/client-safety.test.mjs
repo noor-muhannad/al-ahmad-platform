@@ -93,6 +93,26 @@ test("names, rooms and ids are shown as text, never as page code", async () => {
   assert.doesNotMatch(html, /<img src=x/);
 });
 
+test("the account form accepts any name, refuses a blank one, and says why", async () => {
+  const { app } = await phone();
+  const check = (displayName, username) => app.run(`accountNameError(${JSON.stringify(displayName)}, ${JSON.stringify(username)})`);
+  for (const name of ["علي حسن", "noor@example.com", "حاج 🕋 <1>", "a", "x".repeat(100)]) assert.equal(check(name, name), "");
+  assert.equal(check("x", ""), "", "a pilgrim's username may stay empty");
+  assert.equal(check("x", "   "), "username_required");
+  assert.equal(check("   ", "x"), "display_name_required");
+  assert.equal(check("x", "x".repeat(101)), "username_too_long");
+  assert.match(app.run('accountError({ error: "username_exists" })'), /اسم المستخدم مستخدم من قبل/);
+  assert.equal(app.run('accountPath("..")'), "/admin/accounts/%20..");
+  assert.equal(app.run('accountPath("a/b@c")'), "/admin/accounts/a%2Fb%40c");
+});
+
+test("an account name is shown as text in the accounts list", async () => {
+  const { app } = await phone();
+  const html = app.run(`state = { ...state, role: "admin", accounts: [{ username: '"><img src=x onerror=alert(1)>', displayName: '"><img src=x onerror=alert(1)>', role: "pilgrim", active: true }] }; renderAccounts()`);
+  assert.match(html, /&lt;img src=x/);
+  assert.doesNotMatch(html, /<img src=x/);
+});
+
 test("the admin's copy of other people's health data is not written to storage", async () => {
   const { app, storage } = await phone();
   app.run('setState({ role: "admin", accounts: [{ username: "p", illness: "SECRET" }] })');
