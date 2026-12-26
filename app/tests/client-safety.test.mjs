@@ -38,7 +38,8 @@ test("the alert leaves without waiting for GPS, and an old position is labelled 
   app.run('void createAlert("lost")');
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal((await received()).length, 1);
-  assert.match(app.html(), /آخر موقع معروف، وليس الحالي/);
+  // What the guide sees for the same alert.
+  assert.match(app.run("alertCard(state.alerts[0])"), /آخر موقع معروف، وليس الحالي/);
 });
 
 test("lost and medical alerts pressed offline both arrive, without a false confirmation first", async () => {
@@ -47,20 +48,19 @@ test("lost and medical alerts pressed offline both arrive, without a false confi
   await app.run('createAlert("lost")');
   await app.run('createAlert("medical")');
   assert.match(app.html(), /لم يصل البلاغ بعد/);
-  assert.doesNotMatch(app.html(), /تم استلام البلاغ/);
+  assert.doesNotMatch(app.html(), /وصل بلاغك/);
   network.down = false; // No "online" event: the phone never noticed the outage.
   await app.tick();
   assert.deepEqual((await received()).map((alert) => alert.type).sort(), ["lost", "medical"]);
-  assert.match(app.html(), /تم استلام البلاغ/);
+  assert.match(app.html(), /وصل بلاغك/);
 });
 
 test("closing and reopening offline keeps the lost button and the unsent alert", async () => {
   const { app, api, storage, network, received } = await phone({ geolocation: answer(ARAFAT) });
   network.down = true;
+  assert.match((await openApp({ api, storage })).html(), /data-type="lost"/);
   await app.run('createAlert("lost")');
   const reopened = await openApp({ api, storage });
-  reopened.run('setState({ screen: "home" })');
-  assert.match(reopened.html(), /data-type="lost"/);
   assert.match(reopened.html(), /لم يصل البلاغ بعد/);
   network.down = false;
   await reopened.tick();
@@ -87,8 +87,8 @@ test("names, rooms and ids are shown as text, never as page code", async () => {
     mock.pilgrims = [{ id: evil, username: "p", ar: evil, en: evil, room: evil, illness: evil, medications: evil, gender: evil, phone: evil }];
     mock.announcements = [{ id: evil, ar: evil, en: evil }];
     mock.schedules = [{ time: evil, ar: evil, en: evil }];
-    state = { ...state, role: "maleGuide", displayName: evil, alerts: [{ id: evil, ownerPhone: "p", type: "lost", person: evil, location: evil, stage: 0, createdAt: new Date().toISOString() }] };
-    renderPilgrims() + renderDashboard() + renderComms() + topbar()`);
+    state = { ...state, features: { live: true, cards: true }, role: "maleGuide", displayName: evil, alerts: [{ id: evil, ownerPhone: "p", type: "lost", person: evil, notes: evil, reportedBy: evil, responder: { name: evil, role: evil }, location: evil, stage: 0, createdAt: new Date().toISOString() }] };
+    renderPilgrims() + renderDashboard() + renderComms() + topbar() + progressView(state.alerts[0])`);
   assert.doesNotMatch(html, /<img src=x/);
 });
 
@@ -97,4 +97,34 @@ test("the admin's copy of other people's health data is not written to storage",
   app.run('setState({ role: "admin", accounts: [{ username: "p", illness: "SECRET" }] })');
   assert.doesNotMatch(storage.getItem("alAhmad.mvp.state"), /SECRET/);
   assert.equal(storage.getItem("alAhmad.session.token"), null);
+});
+
+test("the pilgrim reads who is coming only after someone accepts", async () => {
+  const { app } = await phone({ geolocation: answer(ARAFAT) });
+  await app.run('createAlert("lost")');
+  assert.doesNotMatch(app.html(), /في الطريق إليك/);
+  app.run('receiveAlert({ ...state.alerts[0], stage: 1, responder: { name: "حسن", role: "maleGuide" } })');
+  assert.match(app.html(), /المرشد حسن في الطريق إليك/);
+});
+
+test("the alarm respects who is asked first", async () => {
+  const { app } = await phone();
+  const rings = (role, alert) => app.run(`state.role = ${JSON.stringify(role)}; ringsForMe(${JSON.stringify({ stage: 0, resolved: false, ...alert })})`);
+  assert.equal(rings("maleGuide", { audience: "women" }), false);
+  assert.equal(rings("femaleGuide", { audience: "women" }), true);
+  assert.equal(rings("maleGuide", { audience: "team" }), true);
+  assert.equal(rings("admin", { audience: "team" }), false);
+  assert.equal(rings("admin", { audience: "team", escalatedAt: "2026-01-01" }), true);
+  assert.equal(rings("maleGuide", { audience: "team", responder: { name: "x" } }), false);
+});
+
+test("the board puts unanswered medical alerts first, then the longest wait", async () => {
+  const { app } = await phone();
+  const order = app.run(`[
+    { id: "answered", type: "medical", stage: 1, createdAt: "2026-01-01T00:00:00Z" },
+    { id: "lost-new", type: "lost", stage: 0, createdAt: "2026-01-01T00:09:00Z" },
+    { id: "lost-old", type: "lost", stage: 0, createdAt: "2026-01-01T00:01:00Z" },
+    { id: "medical", type: "medical", stage: 0, createdAt: "2026-01-01T00:10:00Z" }
+  ].sort(byUrgency).map((alert) => alert.id).join()`);
+  assert.equal(order, "medical,lost-old,lost-new,answered");
 });

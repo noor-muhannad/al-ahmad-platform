@@ -1,13 +1,20 @@
-const CACHE_NAME = "al-ahmad-app-v25";
+importScripts("./src/outbox.js");
+
+const CACHE_NAME = "al-ahmad-app-v26";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./src/runtime-config.js?v=25",
-  "./src/styles.css?v=25",
-  "./src/app.js?v=25",
-  "./assets/icon.svg",
-  "./assets/app-icon.png"
+  "./src/runtime-config.js?v=26",
+  "./src/styles.css?v=26",
+  "./src/app.js?v=26",
+  "./src/icons.js?v=26",
+  "./src/outbox.js?v=26",
+  "./assets/app-icon-192.png",
+  "./assets/fonts/plex-arabic-400.woff2",
+  "./assets/fonts/plex-arabic-700.woff2",
+  "./assets/fonts/plex-latin-400.woff2",
+  "./assets/fonts/plex-latin-700.woff2"
 ];
 
 self.addEventListener("install", (event) => {
@@ -64,6 +71,11 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
+// Android wakes this when the network returns, even if the app is closed.
+self.addEventListener("sync", (event) => {
+  if (event.tag === "send-alerts") event.waitUntil(self.AlAhmadOutbox.send());
+});
+
 self.addEventListener("push", (event) => {
   let data = { title: "تنبيه عاجل", body: "يوجد بلاغ جديد يحتاج المتابعة.", url: "/?screen=dashboard" };
   try {
@@ -73,8 +85,8 @@ self.addEventListener("push", (event) => {
   }
   event.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
-    icon: "./assets/app-icon.png",
-    badge: "./assets/app-icon.png",
+    icon: "./assets/app-icon-192.png",
+    badge: "./assets/app-icon-192.png",
     tag: data.tag || "urgent-alert",
     renotify: true,
     requireInteraction: true,
