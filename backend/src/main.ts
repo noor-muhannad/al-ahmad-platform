@@ -3,6 +3,7 @@ import { Module, RequestMethod } from "@nestjs/common";
 import { APP_FILTER, APP_GUARD, NestFactory } from "@nestjs/core";
 import { FastifyAdapter, NestFastifyApplication } from "@nestjs/platform-fastify";
 import { AdminController } from "./admin.controller";
+import { Alerts } from "./alerts.service";
 import { AppController } from "./app.controller";
 import { Audit } from "./audit.service";
 import { AuthGuard, Sessions } from "./auth";
@@ -11,6 +12,7 @@ import { Cache } from "./cache.service";
 import { config } from "./config";
 import { Db } from "./db.service";
 import { ErrorFilter } from "./errors";
+import { Live } from "./live.service";
 import { migrate } from "./migrate";
 import { PushController, PushService } from "./push.service";
 import { StateService } from "./state.service";
@@ -18,7 +20,7 @@ import { WristbandController } from "./wristband.controller";
 
 @Module({
   controllers: [AppController, AuthController, AdminController, PushController, WristbandController],
-  providers: [Db, Cache, Audit, Sessions, StateService, PushService, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_FILTER, useClass: ErrorFilter }]
+  providers: [Db, Cache, Audit, Sessions, StateService, PushService, Live, Alerts, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_FILTER, useClass: ErrorFilter }]
 })
 class AppModule {}
 
@@ -34,6 +36,7 @@ async function main() {
     if (!reply.getHeader("cache-control")) reply.header("Cache-Control", "no-store");
   });
   app.enableShutdownHooks();
+  app.get(Live).attach(app.getHttpServer());
   await app.listen(config.port, "0.0.0.0");
 }
 

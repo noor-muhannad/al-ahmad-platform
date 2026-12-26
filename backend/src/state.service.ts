@@ -24,10 +24,12 @@ function group(campaign: ReturnType<typeof campaignView>) {
   };
 }
 
-const alertView = (row: any) => ({
+export const alertView = (row: any) => ({
   id: row.id, ownerPhone: row.username, campaignId: row.campaign_id || "", type: row.type, person: row.person, notes: row.notes,
   stage: row.stage, resolved: row.resolved, location: row.location,
   locationCoords: place(row.lat, row.lng) && { lat: row.lat, lng: row.lng, accuracy: row.accuracy || 0, capturedAt: row.location_captured_at || "" },
+  responder: row.responder_name ? { name: row.responder_name, role: row.responder_role, at: row.accepted_at } : null,
+  reportedBy: row.reported_by, audience: row.audience, escalatedAt: row.escalated_at || "",
   pressedAt: row.pressed_at || "", createdAt: row.created_at, updatedAt: row.updated_at
 });
 
@@ -51,7 +53,7 @@ export class StateService {
     const view = campaignView(campaign);
     return {
       group: group(view), campaign: view,
-      features: { cards: true, pagedAccounts: true },
+      features: { cards: true, pagedAccounts: true, live: true },
       pilgrims: roster?.list, pilgrimsTotal: roster?.total,
       contacts,
       currentAccount: {
@@ -95,8 +97,9 @@ export class StateService {
     const campaign = all ? null : user.campaignId;
     const [rows, count] = await Promise.all([
       this.db.many(
-        `SELECT a.id, a.username, a.display_name, a.phone, a.campaign_id, a.age, a.gender, a.illness, a.medications, p.contact_phone, p.name_ar, p.name_en, p.room
-         FROM accounts a LEFT JOIN profiles p ON p.account_id = a.id
+        `SELECT a.id, a.username, a.display_name, a.phone, a.campaign_id, a.age, a.gender, a.illness, a.medications, p.contact_phone, p.name_ar, p.name_en, p.room,
+                lp.lat, lp.lng, lp.accuracy, lp.captured_at
+         FROM accounts a LEFT JOIN profiles p ON p.account_id = a.id LEFT JOIN last_places lp ON lp.account_id = a.id
          WHERE a.role = 'pilgrim' AND a.active AND ${scope}
            AND (a.id = ANY($2::uuid[]) OR a.id IN (SELECT id FROM accounts a WHERE a.role = 'pilgrim' AND a.active AND ${scope} ORDER BY a.display_name, a.id LIMIT $3))
          ORDER BY a.display_name, a.id`, [campaign, alertOwners, all ? 100 : 500]),
@@ -111,6 +114,7 @@ export class StateService {
           id: `P-${String(index + 1).padStart(4, "0")}`, username: row.username,
           ar: row.name_ar || row.display_name, en: row.name_en || row.display_name, room: row.room || "-", status: "ok",
           phone: row.phone || row.contact_phone || "", campaignId: row.campaign_id || "", age: row.age, gender: row.gender,
+          lastPlace: row.captured_at ? { lat: row.lat, lng: row.lng, accuracy: row.accuracy, capturedAt: row.captured_at } : null,
           illness, medications, needs: illness || medications || "none"
         };
       })

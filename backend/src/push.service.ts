@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Injectable, Logger, Post } from "@nestjs/common";
 import webpush from "web-push";
 import { z } from "zod";
-import { Allow, CurrentUser, TEAM, User } from "./auth";
+import { Allow, CurrentUser, Role, STAFF, TEAM, User } from "./auth";
 import { config } from "./config";
 import { Db } from "./db.service";
 import { ApiError, parse } from "./errors";
@@ -22,14 +22,16 @@ export class PushService {
     if (this.enabled) webpush.setVapidDetails(config.vapid.subject, config.vapid.publicKey, config.vapid.privateKey);
   }
 
-  async alertTeam(pilgrim: User, alert: { id: string; type: string }) {
-    if (!this.enabled || !pilgrim.campaignId) return;
+  async send(message: { campaignId: string; roles?: Role[]; admins?: boolean; exceptId?: string; title: string; body: string; tag: string }) {
+    if (!this.enabled) return;
     try {
       const targets = await this.db.many(
-        "SELECT p.* FROM push_subscriptions p JOIN accounts a ON a.id = p.account_id WHERE a.active AND a.campaign_id = $1 AND a.role = ANY($2)", [pilgrim.campaignId, TEAM]);
-      const payload = JSON.stringify({ title: "تنبيه عاجل", body: `${alert.type === "medical" ? "عارض صحي" : "بلاغ توهان"} للحاج ${pilgrim.displayName}`, tag: `alert-${alert.id}`, url: "/?screen=dashboard" });
+        `SELECT p.* FROM push_subscriptions p JOIN accounts a ON a.id = p.account_id
+         WHERE a.active AND a.id IS DISTINCT FROM $4 AND ((a.campaign_id = $1 AND a.role = ANY($2)) OR ($3 AND a.role = 'admin'))`,
+        [message.campaignId, message.roles || TEAM, Boolean(message.admins), message.exceptId || null]);
+      const payload = JSON.stringify({ title: message.title, body: message.body, tag: message.tag, url: "/?screen=dashboard" });
       await Promise.all(targets.map((target) =>
-        webpush.sendNotification({ endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } }, payload, { TTL: 86400, urgency: "high", timeout: 10000 })
+        webpush.sendNotification({ endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } }, payload, { TTL: 3600, urgency: "high", timeout: 10000 })
           .catch(async (error: any) => {
             if (error.statusCode === 404 || error.statusCode === 410) await this.db.pool.query("DELETE FROM push_subscriptions WHERE endpoint = $1", [target.endpoint]);
             else this.log.error(`Push failed: ${error.statusCode || error.message}`);
@@ -40,7 +42,7 @@ export class PushService {
   }
 }
 
-@Controller("push") @Allow(...TEAM)
+@Controller("push") @Allow(...STAFF)
 export class PushController {
   constructor(private readonly db: Db, private readonly push: PushService) {}
 

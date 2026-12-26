@@ -1,14 +1,13 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from "@nestjs/common";
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { Alerts } from "./alerts.service";
 import { Audit } from "./audit.service";
 import { Allow, CurrentUser, Public, Sessions, STAFF, User } from "./auth";
 import { Cache } from "./cache.service";
 import { Db } from "./db.service";
 import { ApiError, parse } from "./errors";
-import { PushService } from "./push.service";
 import { seal } from "./security";
-import { StateService } from "./state.service";
+import { alertView, StateService } from "./state.service";
 import { deviceTime, position, text } from "./validation";
 
 const NewAlert = z.object({
@@ -17,13 +16,13 @@ const NewAlert = z.object({
 });
 const AlertPatch = z.object({ stage: z.number().int().min(0).max(3).optional(), resolved: z.boolean().optional(), locationCoords: z.any().optional() });
 const Profile = z.object({ nameAr: text(100).default(""), nameEn: text(100).default(""), phone: text(30).default(""), passport: text(40).default(""), room: text(30).default(""), conditions: text(500).default("") });
-const ALERTS_PER_TEN_MINUTES = 10;
+const Report = z.object({ id: z.string().optional(), pilgrim: z.string().min(1).max(200), type: z.enum(["lost", "medical"], "invalid_type"), notes: text(500).default(""), locationCoords: z.any().optional(), createdAt: z.any().optional() });
 
 @Controller()
 export class AppController {
   constructor(
     private readonly db: Db, private readonly cache: Cache, private readonly states: StateService,
-    private readonly push: PushService, private readonly audit: Audit, private readonly sessions: Sessions
+    private readonly alerts: Alerts, private readonly audit: Audit, private readonly sessions: Sessions
   ) {}
 
   @Public() @Get("health")
@@ -39,46 +38,56 @@ export class AppController {
   @Post("alerts") @Allow("pilgrim")
   async create(@CurrentUser() user: User, @Body() body: unknown) {
     const input = parse(NewAlert, body);
-    const place = position(input.locationCoords);
-    let id = /^[A-Za-z0-9-]{1,80}$/.test(input.id || "") ? input.id! : `AL-${randomUUID()}`;
-    const recent = await this.db.one("SELECT count(*)::int AS total, bool_or(id = $2) AS sent FROM alerts WHERE account_id = $1 AND (created_at > now() - interval '10 minutes' OR id = $2)", [user.id, id]);
-    // The phone resends when it did not hear the answer; the first copy is enough.
-    if (recent.sent) return this.states.forUser(user);
-    if (recent.total >= ALERTS_PER_TEN_MINUTES) throw new ApiError(429, "too_many_alerts");
-    const insert = (key: string) => this.db.one(
-      `INSERT INTO alerts (id, account_id, campaign_id, type, person, notes, location, lat, lng, accuracy, location_captured_at, pressed_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING RETURNING id`,
-      [key, user.id, user.campaignId || null, input.type, user.displayName, input.notes, input.location,
-        place?.lat ?? null, place?.lng ?? null, place?.accuracy ?? null, place?.capturedAt ?? null, deviceTime(input.createdAt)]);
-    let created = await insert(id);
-    if (!created) {
-      const owner = await this.db.one("SELECT account_id FROM alerts WHERE id = $1", [id]);
-      // The same id from another pilgrim is a different alert and must never be dropped.
-      if (owner?.account_id !== user.id) created = await insert((id = `AL-${randomUUID()}`));
-    }
-    if (created) void this.push.alertTeam(user, { id, type: input.type });
+    await this.alerts.create(user, { ...input, place: position(input.locationCoords), pressedAt: deviceTime(input.createdAt) });
     return this.states.forUser(user);
+  }
+
+  // A guide reports for a pilgrim who has no phone or cannot use it.
+  @Post("alerts/report") @Allow(...STAFF)
+  async report(@CurrentUser() user: User, @Body() body: unknown) {
+    const input = parse(Report, body);
+    const pilgrim = await this.db.one(
+      `SELECT a.id, a.display_name, a.campaign_id, a.gender, lp.lat, lp.lng, lp.accuracy, lp.captured_at FROM accounts a LEFT JOIN last_places lp ON lp.account_id = a.id
+       WHERE a.username = $1 AND a.role = 'pilgrim' AND a.active`, [input.pilgrim]);
+    if (!pilgrim || !(user.role === "admin" || (user.campaignId && pilgrim.campaign_id === user.campaignId))) throw new ApiError(404, "not_found");
+    // The guide's own place only when the pilgrim is beside them; otherwise the last place the pilgrim's phone sent.
+    const place = position(input.locationCoords) ||
+      (pilgrim.captured_at ? { lat: pilgrim.lat, lng: pilgrim.lng, accuracy: pilgrim.accuracy, capturedAt: pilgrim.captured_at.toISOString() } : null);
+    const alert = await this.alerts.create(
+      { id: pilgrim.id, displayName: pilgrim.display_name, campaignId: pilgrim.campaign_id || "", gender: pilgrim.gender },
+      { ...input, location: "", place, pressedAt: deviceTime(input.createdAt), reporter: user });
+    await this.audit.write(user, "report_alert", alert.id, pilgrim.campaign_id);
+    return this.states.forUser(user);
+  }
+
+  @Post("alerts/:id/accept") @Allow(...STAFF) @HttpCode(200)
+  async accept(@CurrentUser() user: User, @Param("id") id: string, @Body() body: unknown) {
+    const { takeOver } = parse(z.object({ takeOver: z.boolean().default(false) }), body);
+    return { ok: true, alert: alertView(await this.alerts.accept(user, id, takeOver)) };
   }
 
   @Put("alerts/:id")
   async update(@CurrentUser() user: User, @Param("id") id: string, @Body() body: unknown) {
     const input = parse(AlertPatch, body);
-    const alert = await this.db.one("SELECT account_id, campaign_id, resolved FROM alerts WHERE id = $1", [id]);
-    const staff = STAFF.includes(user.role);
-    const owner = alert?.account_id === user.id;
-    const inScope = user.role === "admin" || owner || (staff && Boolean(user.campaignId) && alert?.campaign_id === user.campaignId);
-    if (!alert || !inScope) throw new ApiError(404, "not_found");
-    const place = position(input.locationCoords);
-    if (owner && place && !alert.resolved) {
-      await this.db.pool.query("UPDATE alerts SET lat=$2, lng=$3, accuracy=$4, location_captured_at=$5, location=$6, updated_at=now() WHERE id=$1",
-        [id, place.lat, place.lng, place.accuracy, place.capturedAt, `${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}`]);
-    }
-    if (input.stage !== undefined || input.resolved !== undefined) {
-      if (!staff) throw new ApiError(403, "staff_required");
-      await this.db.pool.query("UPDATE alerts SET stage = COALESCE($2, stage), resolved = COALESCE($3, resolved), updated_at = now() WHERE id = $1", [id, input.stage ?? null, input.resolved ?? null]);
-      await this.audit.write(user, input.resolved ? "resolve_alert" : "update_alert", id, alert.campaign_id);
-    }
+    await this.alerts.update(user, id, { ...input, place: position(input.locationCoords) });
     return this.states.forUser(user);
+  }
+
+  // Sent when the pilgrim opens the app. Only the newest place is kept.
+  @Post("place") @Allow("pilgrim") @HttpCode(200)
+  async place(@CurrentUser() user: User, @Body() body: unknown) {
+    const place = position((body as any)?.locationCoords);
+    if (!place?.capturedAt) throw new ApiError(400, "invalid_coordinates");
+    await this.db.pool.query(
+      `INSERT INTO last_places (account_id, lat, lng, accuracy, captured_at) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (account_id) DO UPDATE SET lat=$2, lng=$3, accuracy=$4, captured_at=$5 WHERE last_places.captured_at < $5`, [user.id, place.lat, place.lng, place.accuracy, place.capturedAt]);
+    return { ok: true };
+  }
+
+  @Delete("place") @Allow("pilgrim")
+  async forgetPlace(@CurrentUser() user: User) {
+    await this.db.pool.query("DELETE FROM last_places WHERE account_id = $1", [user.id]);
+    return { ok: true };
   }
 
   @Post("profiles") @HttpCode(200)

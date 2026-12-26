@@ -11,6 +11,8 @@ export const config = {
   // 32 random bytes in base64. Losing it makes the sealed health fields unreadable.
   dataKey: Buffer.from(required("DATA_KEY"), "base64"),
   publicUrl: required("PUBLIC_URL").replace(/\/+$/, ""),
+  // How long an alert waits for "I am on my way" before the whole team and the admin are told.
+  escalateSeconds: Number(process.env.ESCALATE_SECONDS || 120),
   poolSize: Number(process.env.DB_POOL_SIZE || 20),
   allowedOrigins: (process.env.ALLOWED_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean),
   admin: { username: process.env.ADMIN_USERNAME || "", password: process.env.ADMIN_PASSWORD || "", displayName: process.env.ADMIN_DISPLAY_NAME || "" },
