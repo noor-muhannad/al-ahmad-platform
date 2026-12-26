@@ -801,7 +801,7 @@ async function locateDevice() {
   }
   setState({ locationStatus: "locating" });
   // GPS first; indoors or in dense crowds fall back to the network position.
-  const geoLocation = await readPosition({ enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 }) ||
+  const geoLocation = await readPosition({ enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }) ||
     await readPosition({ enableHighAccuracy: false, timeout: 10000, maximumAge: 30000 });
   if (!state.locationConsent) return null;
   if (geoLocation) setState({ geoLocation, locationStatus: "ready" }, tr("locationReady"));
@@ -1533,7 +1533,7 @@ async function createAlert(type) {
   }
   window.scrollTo?.(0, 0);
   const sending = flushPendingActions();
-  if (state.locationConsent && !(isFresh(location) && !repeated)) {
+  if (state.locationConsent) {
     const fresh = await locateDevice();
     if (fresh) await updateAlertLocation(id, fresh);
   }
@@ -1942,6 +1942,8 @@ function render() {
   syncUrgentAlarm();
 }
 
+// Always open at the top, where the lost button is.
+if (window.history) window.history.scrollRestoration = "manual";
 document.addEventListener("pointerdown", unlockUrgentAudio, { passive: true });
 document.addEventListener("click", handleClick);
 document.addEventListener("submit", handleSubmit);

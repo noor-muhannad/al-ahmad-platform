@@ -25,7 +25,7 @@ self.addEventListener("activate", (event) => {
 });
 
 // On a weak network a request can hang for minutes. After this delay the saved copy opens instead.
-const NETWORK_WAIT_MS = 4000;
+const NETWORK_WAIT_MS = 3000;
 
 async function savedCopy(request) {
   return await caches.match(request) || (request.mode === "navigate" ? caches.match("./index.html") : undefined);
@@ -51,7 +51,8 @@ self.addEventListener("fetch", (event) => {
     .some((path) => url.pathname === path || url.pathname.startsWith(`${path}/`)) ||
     url.pathname.startsWith("/auth/") || url.pathname.startsWith("/admin/");
   if (isApiRequest) return;
-  const networkFirst = event.request.mode === "navigate" || [".html", ".js", ".css"].some((extension) => url.pathname.endsWith(extension));
+  // Files with ?v= never change under the same number, so the saved copy is used at once.
+  const networkFirst = !url.searchParams.has("v") && (event.request.mode === "navigate" || [".html", ".js", ".css"].some((extension) => url.pathname.endsWith(extension)));
   event.respondWith(
     (networkFirst
       ? networkFirstResponse(event.request)

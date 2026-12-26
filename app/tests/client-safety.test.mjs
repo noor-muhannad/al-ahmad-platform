@@ -24,9 +24,9 @@ async function phone(options = {}) {
   return { server, app, api, storage, network, received };
 }
 
-test("a stale saved location is replaced by the current one", async () => {
+test("a saved location is replaced by the current one", async () => {
   const { app, received } = await phone({ geolocation: answer(ARAFAT) });
-  app.run(`state.geoLocation = { lat: ${HARAM.lat}, lng: ${HARAM.lng}, accuracy: 5, capturedAt: new Date(Date.now() - 3600000).toISOString() }`);
+  app.run(`state.geoLocation = { lat: ${HARAM.lat}, lng: ${HARAM.lng}, accuracy: 5, capturedAt: new Date(Date.now() - 5000).toISOString() }`);
   await app.run('createAlert("lost")');
   const [alert] = await received();
   assert.equal(alert.locationCoords.lat, ARAFAT.lat);
