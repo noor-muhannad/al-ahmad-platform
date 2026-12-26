@@ -9,3 +9,4 @@ cp -R assets/fonts www/assets/
 if [ -d assets/voice ]; then cp -R assets/voice www/assets/; fi
 cp -R src www/
 node scripts/write-runtime-config.mjs
+node scripts/list-voices.mjs

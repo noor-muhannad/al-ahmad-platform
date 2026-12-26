@@ -1,17 +1,17 @@
-importScripts("./src/outbox.js");
+importScripts("./src/outbox.js", "./src/voice.js");
 
-const CACHE_NAME = "al-ahmad-app-v29";
+const CACHE_NAME = "al-ahmad-app-v30";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./src/runtime-config.js?v=29",
-  "./src/styles.css?v=29",
-  "./src/app.js?v=29",
-  "./src/icons.js?v=29",
-  "./src/outbox.js?v=29",
-  "./src/sites.js?v=29",
-  "./src/voice.js?v=29",
+  "./src/runtime-config.js?v=30",
+  "./src/styles.css?v=30",
+  "./src/app.js?v=30",
+  "./src/icons.js?v=30",
+  "./src/outbox.js?v=30",
+  "./src/sites.js?v=30",
+  "./src/voice.js",
   "./assets/app-icon-192.png",
   "./assets/fonts/plex-arabic-400.woff2",
   "./assets/fonts/plex-arabic-700.woff2",
@@ -20,7 +20,9 @@ const ASSETS = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
+  // The recorded phrases must play without a network too, but a missing one never stops the app from being saved.
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)
+    .then(() => Promise.allSettled((self.AL_AHMAD_VOICE || []).map((name) => cache.add(`./assets/voice/${name}.mp3`))))));
   self.skipWaiting();
 });
 
