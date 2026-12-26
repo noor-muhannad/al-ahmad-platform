@@ -26,6 +26,7 @@ services:
       REDIS_URL: redis://redis:6379
       PUBLIC_URL: ${PUBLIC_URL:?see .env.example}
       DATA_KEY: ${DATA_KEY:?see .env.example}
+      ESCALATE_SECONDS: ${ESCALATE_SECONDS:-120}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       ADMIN_DISPLAY_NAME: ${ADMIN_DISPLAY_NAME:-}
