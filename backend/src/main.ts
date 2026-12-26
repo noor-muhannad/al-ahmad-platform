@@ -1,0 +1,40 @@
+import "reflect-metadata";
+import { Module, RequestMethod } from "@nestjs/common";
+import { APP_FILTER, APP_GUARD, NestFactory } from "@nestjs/core";
+import { FastifyAdapter, NestFastifyApplication } from "@nestjs/platform-fastify";
+import { AdminController } from "./admin.controller";
+import { AppController } from "./app.controller";
+import { Audit } from "./audit.service";
+import { AuthGuard, Sessions } from "./auth";
+import { AuthController } from "./auth.controller";
+import { Cache } from "./cache.service";
+import { config } from "./config";
+import { Db } from "./db.service";
+import { ErrorFilter } from "./errors";
+import { migrate } from "./migrate";
+import { PushController, PushService } from "./push.service";
+import { StateService } from "./state.service";
+import { WristbandController } from "./wristband.controller";
+
+@Module({
+  controllers: [AppController, AuthController, AdminController, PushController, WristbandController],
+  providers: [Db, Cache, Audit, Sessions, StateService, PushService, { provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_FILTER, useClass: ErrorFilter }]
+})
+class AppModule {}
+
+async function main() {
+  await migrate();
+  // Exactly one proxy (Nginx) stands in front and sets X-Forwarded-For.
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ trustProxy: (_address: string, hop: number) => hop === 0, bodyLimit: 64 * 1024 }), { logger: ["error", "warn", "log"] });
+  app.setGlobalPrefix("api", { exclude: [{ path: "b/:code", method: RequestMethod.GET }] });
+  // The website is served from the same address. Only the installed phone apps need to be listed.
+  app.enableCors({ origin: config.allowedOrigins, methods: ["GET", "POST", "PUT", "DELETE"], allowedHeaders: ["Content-Type", "Authorization"] });
+  app.getHttpAdapter().getInstance().addHook("onSend", async (_request, reply) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    if (!reply.getHeader("cache-control")) reply.header("Cache-Control", "no-store");
+  });
+  app.enableShutdownHooks();
+  await app.listen(config.port, "0.0.0.0");
+}
+
+main().catch((error) => { console.error(error); process.exit(1); });
