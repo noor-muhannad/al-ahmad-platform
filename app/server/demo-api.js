@@ -1,16 +1,20 @@
 import http from "node:http";
-import { createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, pbkdf2Sync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const PORT = Number(process.env.PORT || 8787);
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
-const AUTH_SECRET = process.env.AL_AHMAD_AUTH_SECRET || (IS_PRODUCTION ? "" : "al-ahmad-local-development-secret");
+const AUTH_SECRET = process.env.AL_AHMAD_AUTH_SECRET || (IS_PRODUCTION ? "" : randomBytes(32).toString("hex"));
 const DATA_FILE = process.env.AL_AHMAD_DATA_FILE || join(new URL("./data/", import.meta.url).pathname, "app-db.json");
 const ADMIN_USERNAME = normalizeUsername(process.env.AL_AHMAD_ADMIN_USERNAME || "admin");
-const ADMIN_PASSWORD = process.env.AL_AHMAD_ADMIN_PASSWORD || "<choose-a-password>";
+// No password lives in the code. Without AL_AHMAD_ADMIN_PASSWORD a random one is printed when the admin is first created.
+const ADMIN_PASSWORD = process.env.AL_AHMAD_ADMIN_PASSWORD || randomBytes(9).toString("base64url");
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7;
+const PILGRIM_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 45;
+const ALERT_WINDOW_MS = 10 * 60 * 1000;
+const ALERTS_PER_WINDOW = 10;
 const LOGIN_LOCK_MS = 10 * 60 * 1000;
 const allowedOrigins = (process.env.AL_AHMAD_ALLOWED_ORIGINS || "capacitor://localhost,http://localhost:4173,http://127.0.0.1:4173")
   .split(",")
@@ -78,6 +82,32 @@ function optionalCoordinate(value, min, max) {
   return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max ? coordinate : undefined;
 }
 
+function validAlertId(value) {
+  const id = String(value || "");
+  return /^[A-Za-z0-9-]{1,80}$/.test(id) ? id : `AL-${randomUUID()}`;
+}
+
+// Device clocks can be wrong, so timestamps from the phone are checked before they are stored.
+function deviceTime(value) {
+  const time = Date.parse(value || "");
+  const now = Date.now();
+  return Number.isFinite(time) && time > now - 7 * 24 * 60 * 60 * 1000 && time < now + 5 * 60 * 1000
+    ? new Date(time).toISOString()
+    : null;
+}
+
+function alertCoordinates(value) {
+  const lat = value?.lat;
+  const lng = value?.lng;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return {
+    lat,
+    lng,
+    accuracy: Number.isFinite(value.accuracy) ? Math.max(0, value.accuracy) : 0,
+    capturedAt: deviceTime(value.capturedAt)
+  };
+}
+
 function hashPassword(password, salt = randomBytes(16).toString("base64url")) {
   return { salt, hash: pbkdf2Sync(password, Buffer.from(salt, "base64url"), 100000, 32, "sha256").toString("base64url") };
 }
@@ -92,8 +122,9 @@ function sign(value) {
   return createHmac("sha256", AUTH_SECRET).update(value).digest("base64url");
 }
 
-function issueToken(username) {
-  const payload = Buffer.from(JSON.stringify({ sub: username, exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS })).toString("base64url");
+function issueToken(account) {
+  const ttl = account.role === "pilgrim" ? PILGRIM_TOKEN_TTL_SECONDS : TOKEN_TTL_SECONDS;
+  const payload = Buffer.from(JSON.stringify({ sub: account.username, sv: Number(account.sessionVersion || 0), exp: Math.floor(Date.now() / 1000) + ttl })).toString("base64url");
   return `${payload}.${sign(payload)}`;
 }
 
@@ -136,6 +167,7 @@ async function readDb() {
       updatedAt: now
     };
     await writeDb(db);
+    if (!process.env.AL_AHMAD_ADMIN_PASSWORD) console.log(`Admin created: ${ADMIN_USERNAME} / ${ADMIN_PASSWORD}`);
   }
   return db;
 }
@@ -202,7 +234,7 @@ function authenticatedUser(req, db) {
   const header = req.headers.authorization || "";
   const token = verifyToken(header.startsWith("Bearer ") ? header.slice(7) : "");
   const account = token ? db.accounts[token.sub] : null;
-  return account?.active ? { ...accountView(account), sub: account.username } : null;
+  return account?.active && Number(token.sv || 0) === Number(account.sessionVersion || 0) ? { ...accountView(account), sub: account.username } : null;
 }
 
 function isStaff(role) {
@@ -269,6 +301,10 @@ function publicState(db, user) {
     campaign,
     campaigns: user.role === "admin" ? campaignList(db) : undefined,
     pilgrims: isStaff(user.role) ? pilgrims : undefined,
+    contacts: Object.values(db.accounts)
+      .filter((account) => user.campaignId && account.active && account.phone && account.campaignId === user.campaignId && account.username !== user.sub && ["maleGuide", "femaleGuide", "contractor"].includes(account.role))
+      .sort((a, b) => Number(a.role === "contractor") - Number(b.role === "contractor"))
+      .map((account) => ({ name: account.displayName, role: account.role, phone: account.phone })),
     accounts: user.role === "admin" ? accountList(db) : undefined,
     currentAccount: accountView(db.accounts[user.sub]),
     announcements: db.announcements,
@@ -324,7 +360,7 @@ const server = http.createServer(async (req, res) => {
       await writeDb(db);
       return send(req, res, 200, {
         ok: true,
-        token: issueToken(username),
+        token: issueToken(account),
         username,
         displayName: account.displayName,
         role: account.role,
@@ -349,9 +385,10 @@ const server = http.createServer(async (req, res) => {
       account.passwordSalt = credentials.salt;
       account.passwordHash = credentials.hash;
       account.mustChangePassword = false;
+      account.sessionVersion = Number(account.sessionVersion || 0) + 1;
       account.updatedAt = new Date().toISOString();
       await writeDb(db);
-      return send(req, res, 200, { ok: true });
+      return send(req, res, 200, { ok: true, token: issueToken(account) });
     }
 
     if (user.mustChangePassword) return send(req, res, 403, { ok: false, error: "password_change_required" });
@@ -513,6 +550,7 @@ const server = http.createServer(async (req, res) => {
         const credentials = hashPassword(input.password);
         account.passwordSalt = credentials.salt;
         account.passwordHash = credentials.hash;
+        account.sessionVersion = Number(account.sessionVersion || 0) + 1;
         account.mustChangePassword = false;
       }
       account.updatedAt = new Date().toISOString();
@@ -553,9 +591,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/alerts") {
       if (user.role !== "pilgrim") return send(req, res, 403, { ok: false, error: "pilgrim_required" });
       const input = await readBody(req);
-      const id = String(input.id || `AL-${Date.now()}`).slice(0, 80);
-      if (db.alerts.some((alert) => alert.id === id)) return send(req, res, 200, publicState(db, user));
-      const coordinates = input.locationCoords;
+      let id = validAlertId(input.id);
+      const existing = db.alerts.find((alert) => alert.id === id);
+      if (existing?.ownerPhone === user.sub) return send(req, res, 200, publicState(db, user));
+      if (existing) id = `AL-${randomUUID()}`;
+      const windowStart = new Date(Date.now() - ALERT_WINDOW_MS).toISOString();
+      if (db.alerts.filter((alert) => alert.ownerPhone === user.sub && alert.createdAt > windowStart).length >= ALERTS_PER_WINDOW) {
+        return send(req, res, 429, { ok: false, error: "too_many_alerts" });
+      }
       const alert = {
         id,
         ownerPhone: user.sub,
@@ -566,9 +609,8 @@ const server = http.createServer(async (req, res) => {
         stage: 0,
         resolved: false,
         location: String(input.location || "").slice(0, 200),
-        locationCoords: coordinates && Number.isFinite(coordinates.lat) && Number.isFinite(coordinates.lng)
-          ? { lat: Number(coordinates.lat), lng: Number(coordinates.lng), accuracy: Number(coordinates.accuracy || 0) }
-          : null,
+        locationCoords: alertCoordinates(input.locationCoords),
+        pressedAt: deviceTime(input.createdAt),
         createdAt: new Date().toISOString()
       };
       db.alerts = [alert, ...db.alerts];
@@ -586,6 +628,11 @@ const server = http.createServer(async (req, res) => {
       }
       const input = await readBody(req);
       if (!isStaff(user.role) && (input.stage !== undefined || input.resolved !== undefined)) return send(req, res, 403, { ok: false, error: "staff_required" });
+      const coordinates = alertCoordinates(input.locationCoords);
+      if (coordinates && existing.ownerPhone === user.sub && !existing.resolved) {
+        existing.locationCoords = coordinates;
+        existing.location = `${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`;
+      }
       existing.stage = Math.max(0, Math.min(3, Number.isInteger(input.stage) ? input.stage : existing.stage));
       existing.resolved = Boolean(input.resolved ?? existing.resolved);
       existing.updatedAt = new Date().toISOString();

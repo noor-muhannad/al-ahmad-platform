@@ -204,7 +204,7 @@ test("admin manages campaigns while pilgrim alerts stay within the assigned camp
     assert.deepEqual(new Set(baghdadState.alerts.map((alert) => alert.person)), new Set(["علي حسن", "حسن كريم"]));
     assert.equal(baghdadState.pilgrims[0].medications, "إنسولين");
     assert.equal(baghdadState.pilgrims[0].phone, "+9647700000000");
-    assert.deepEqual(baghdadState.alerts.find((alert) => alert.id === "AL-TEST").locationCoords, { lat: 33.3, lng: 44.4, accuracy: 12 });
+    assert.deepEqual(baghdadState.alerts.find((alert) => alert.id === "AL-TEST").locationCoords, { lat: 33.3, lng: 44.4, accuracy: 12, capturedAt: null });
 
     const basraContractor = await loginContractor("متعهد البصرة");
     const basraState = await (await basraContractor("/state")).json();

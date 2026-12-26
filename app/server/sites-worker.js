@@ -1,4 +1,8 @@
 const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7;
+// A pilgrim must not be signed out in the middle of the trip.
+const PILGRIM_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 45;
+const ALERT_WINDOW_MS = 10 * 60 * 1000;
+const ALERTS_PER_WINDOW = 10;
 const PASSWORD_ITERATIONS = 100000;
 const LOGIN_LOCK_MS = 10 * 60 * 1000;
 const encoder = new TextEncoder();
@@ -57,7 +61,8 @@ async function sign(value, secret) {
 async function issueToken(user, secret) {
   const payload = encodeBase64Url(encoder.encode(JSON.stringify({
     sub: user.username,
-    exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS
+    sv: Number(user.sessionVersion || 0),
+    exp: Math.floor(Date.now() / 1000) + (user.role === "pilgrim" ? PILGRIM_TOKEN_TTL_SECONDS : TOKEN_TTL_SECONDS)
   })));
   return `${payload}.${await sign(payload, secret)}`;
 }
@@ -105,6 +110,32 @@ function optionalCoordinate(value, min, max) {
   if (value === undefined || value === null || value === "") return null;
   const coordinate = Number(value);
   return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max ? coordinate : undefined;
+}
+
+function validAlertId(value) {
+  const id = String(value || "");
+  return /^[A-Za-z0-9-]{1,80}$/.test(id) ? id : `AL-${crypto.randomUUID()}`;
+}
+
+// Device clocks can be wrong, so timestamps from the phone are checked before they are stored.
+function deviceTime(value) {
+  const time = Date.parse(value || "");
+  const now = Date.now();
+  return Number.isFinite(time) && time > now - 7 * 24 * 60 * 60 * 1000 && time < now + 5 * 60 * 1000
+    ? new Date(time).toISOString()
+    : null;
+}
+
+function alertCoordinates(value) {
+  const lat = value?.lat;
+  const lng = value?.lng;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return {
+    lat,
+    lng,
+    accuracy: Number.isFinite(value.accuracy) ? Math.max(0, value.accuracy) : 0,
+    capturedAt: deviceTime(value.capturedAt)
+  };
 }
 
 function concatBytes(...parts) {
@@ -305,8 +336,10 @@ function mapAlert(row) {
     locationCoords: row.latitude === null || row.longitude === null ? null : {
       lat: row.latitude,
       lng: row.longitude,
-      accuracy: row.accuracy || 0
+      accuracy: row.accuracy || 0,
+      capturedAt: row.location_captured_at || ""
     },
+    pressedAt: row.pressed_at || "",
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -374,7 +407,9 @@ async function authenticate(request, env) {
   const token = await verifyToken(header.startsWith("Bearer ") ? header.slice(7) : "", env.AL_AHMAD_AUTH_SECRET);
   if (!token) return null;
   const account = await env.DB.prepare("SELECT * FROM accounts WHERE username = ? AND active = 1").bind(token.sub).first();
-  return account ? { ...mapAccount(account), sub: account.username } : null;
+  // Changing or resetting a password raises session_version, which ends older sessions.
+  if (!account || Number(token.sv || 0) !== Number(account.session_version || 0)) return null;
+  return { ...mapAccount(account), sub: account.username };
 }
 
 async function listAccounts(db) {
@@ -403,14 +438,19 @@ async function publicState(db, user) {
   const campaignQuery = user.campaignId
     ? db.prepare("SELECT * FROM campaigns WHERE id = ?").bind(user.campaignId).first()
     : Promise.resolve(null);
-  const [alertsResult, readsResult, profile, pilgrimsResult, accounts, campaigns, campaignRow] = await Promise.all([
+  // Real team numbers for the call and SMS buttons.
+  const contactsQuery = user.campaignId
+    ? db.prepare("SELECT display_name, role, phone FROM accounts WHERE campaign_id = ? AND active = 1 AND phone <> '' AND username <> ? AND role IN ('maleGuide', 'femaleGuide', 'contractor') ORDER BY CASE role WHEN 'contractor' THEN 1 ELSE 0 END, display_name").bind(user.campaignId, user.sub).all()
+    : Promise.resolve({ results: [] });
+  const [alertsResult, readsResult, profile, pilgrimsResult, accounts, campaigns, campaignRow, contactsResult] = await Promise.all([
     alertQuery.all(),
     db.prepare("SELECT announcement_id FROM reads WHERE phone = ?").bind(user.sub).all(),
     db.prepare("SELECT * FROM profiles WHERE phone = ?").bind(user.sub).first(),
     pilgrimsQuery,
     isAdmin(user) ? listAccounts(db) : Promise.resolve(undefined),
     isAdmin(user) ? listCampaigns(db) : Promise.resolve(undefined),
-    campaignQuery
+    campaignQuery,
+    contactsQuery
   ]);
   const pilgrims = pilgrimsResult.results.map((row, index) => ({
     id: `P-${String(index + 1).padStart(4, "0")}`,
@@ -433,6 +473,7 @@ async function publicState(db, user) {
     campaign,
     campaigns,
     pilgrims: isStaff(user.role) ? pilgrims : undefined,
+    contacts: contactsResult.results.map((row) => ({ name: row.display_name, role: row.role, phone: row.phone })),
     accounts,
     currentAccount: {
       username: user.username,
@@ -504,7 +545,7 @@ async function handleApi(request, env, url, ctx) {
     ]);
     return json(request, env, 200, {
       ok: true,
-      token: await issueToken({ username }, env.AL_AHMAD_AUTH_SECRET),
+      token: await issueToken({ username, role: account.role, sessionVersion: account.session_version }, env.AL_AHMAD_AUTH_SECRET),
       username,
       displayName: account.display_name,
       role: account.role,
@@ -526,9 +567,10 @@ async function handleApi(request, env, url, ctx) {
     if (!currentValid) return json(request, env, 401, { ok: false, error: "invalid_current_password" });
     if (!validPassword(input.newPassword)) return json(request, env, 400, { ok: false, error: "weak_password" });
     const credentials = await hashPassword(input.newPassword);
-    await env.DB.prepare("UPDATE accounts SET password_salt = ?, password_hash = ?, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL, updated_at = ? WHERE username = ?")
+    await env.DB.prepare("UPDATE accounts SET password_salt = ?, password_hash = ?, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL, session_version = session_version + 1, updated_at = ? WHERE username = ?")
       .bind(credentials.salt, credentials.hash, new Date().toISOString(), user.sub).run();
-    return json(request, env, 200, { ok: true });
+    const token = await issueToken({ username: user.sub, role: user.role, sessionVersion: Number(account.session_version || 0) + 1 }, env.AL_AHMAD_AUTH_SECRET);
+    return json(request, env, 200, { ok: true, token });
   }
 
   if (user.mustChangePassword) {
@@ -703,7 +745,7 @@ async function handleApi(request, env, url, ctx) {
       hash = credentials.hash;
       mustChangePassword = false;
     }
-    await env.DB.prepare("UPDATE accounts SET display_name = ?, phone = ?, role = ?, campaign_id = ?, age = ?, gender = ?, illness = ?, medications = ?, active = ?, password_salt = ?, password_hash = ?, must_change_password = ?, failed_login_attempts = 0, locked_until = NULL, updated_at = ? WHERE username = ?")
+    await env.DB.prepare("UPDATE accounts SET display_name = ?, phone = ?, role = ?, campaign_id = ?, age = ?, gender = ?, illness = ?, medications = ?, active = ?, password_salt = ?, password_hash = ?, must_change_password = ?, failed_login_attempts = 0, locked_until = NULL, session_version = session_version + ?, updated_at = ? WHERE username = ?")
       .bind(
         displayName,
         input.phone === undefined ? target.phone : optionalText(input.phone, 30),
@@ -717,6 +759,7 @@ async function handleApi(request, env, url, ctx) {
         salt,
         hash,
         Number(mustChangePassword),
+        Number(Boolean(input.password)),
         new Date().toISOString(),
         targetUsername
       ).run();
@@ -761,18 +804,22 @@ async function handleApi(request, env, url, ctx) {
   if (request.method === "POST" && url.pathname === "/alerts") {
     if (user.role !== "pilgrim") return json(request, env, 403, { ok: false, error: "pilgrim_required" });
     const input = await readBody(request);
-    const id = String(input.id || `AL-${Date.now()}`).slice(0, 80);
-    const existing = await env.DB.prepare("SELECT id FROM alerts WHERE id = ?").bind(id).first();
-    if (existing) return json(request, env, 200, await publicState(env.DB, user));
-    const coordinates = input.locationCoords;
-    const hasCoordinates = coordinates && Number.isFinite(coordinates.lat) && Number.isFinite(coordinates.lng);
+    let id = validAlertId(input.id);
+    const existing = await env.DB.prepare("SELECT owner_phone FROM alerts WHERE id = ?").bind(id).first();
+    if (existing?.owner_phone === user.sub) return json(request, env, 200, await publicState(env.DB, user));
+    // The same id from another pilgrim is a different alert and must never be dropped.
+    if (existing) id = `AL-${crypto.randomUUID()}`;
+    const recent = await env.DB.prepare("SELECT COUNT(*) AS total FROM alerts WHERE owner_phone = ? AND created_at > ?")
+      .bind(user.sub, new Date(Date.now() - ALERT_WINDOW_MS).toISOString()).first();
+    if (Number(recent.total) >= ALERTS_PER_WINDOW) return json(request, env, 429, { ok: false, error: "too_many_alerts" });
+    const coordinates = alertCoordinates(input.locationCoords);
     const alert = {
       id,
       campaignId: user.campaignId || "",
       type: input.type === "medical" ? "medical" : "lost",
       person: String(user.displayName || user.sub).slice(0, 100)
     };
-    await env.DB.prepare("INSERT INTO alerts (id, owner_phone, campaign_id, type, person, notes, stage, resolved, location, latitude, longitude, accuracy, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)")
+    await env.DB.prepare("INSERT INTO alerts (id, owner_phone, campaign_id, type, person, notes, stage, resolved, location, latitude, longitude, accuracy, location_captured_at, pressed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)")
       .bind(
         id,
         user.sub,
@@ -781,9 +828,11 @@ async function handleApi(request, env, url, ctx) {
         alert.person,
         String(input.notes || "").slice(0, 500),
         String(input.location || "").slice(0, 200),
-        hasCoordinates ? Number(coordinates.lat) : null,
-        hasCoordinates ? Number(coordinates.lng) : null,
-        hasCoordinates ? Number(coordinates.accuracy || 0) : null,
+        coordinates?.lat ?? null,
+        coordinates?.lng ?? null,
+        coordinates?.accuracy ?? null,
+        coordinates?.capturedAt ?? null,
+        deviceTime(input.createdAt),
         new Date().toISOString()
       ).run();
     const notification = notifyCampaignStaff(env, user.campaignId, alert);
@@ -803,6 +852,14 @@ async function handleApi(request, env, url, ctx) {
     const input = await readBody(request);
     if (!isStaff(user.role) && (input.stage !== undefined || input.resolved !== undefined)) {
       return json(request, env, 403, { ok: false, error: "staff_required" });
+    }
+    // The alert leaves the phone at once; its owner may add a fresh location afterwards.
+    if (existing.owner_phone === user.sub && !existing.resolved) {
+      const coordinates = alertCoordinates(input.locationCoords);
+      if (coordinates) {
+        await env.DB.prepare("UPDATE alerts SET location = ?, latitude = ?, longitude = ?, accuracy = ?, location_captured_at = ? WHERE id = ?")
+          .bind(`${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`, coordinates.lat, coordinates.lng, coordinates.accuracy, coordinates.capturedAt, id).run();
+      }
     }
     const stage = Math.max(0, Math.min(3, Number.isInteger(input.stage) ? input.stage : existing.stage));
     const resolved = input.resolved === undefined ? existing.resolved : Number(Boolean(input.resolved));
@@ -834,6 +891,10 @@ function fileResponse(file, pathname) {
   const headers = new Headers({
     "content-type": file.type,
     "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    // Second line of defence: the browser refuses injected scripts even if one reaches a page.
+    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "cache-control": pathname === "index.html" || pathname === "src/runtime-config.js"
       ? "no-store"
       : "public, max-age=300"

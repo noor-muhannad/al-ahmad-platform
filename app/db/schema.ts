@@ -23,6 +23,7 @@ export const accounts = sqliteTable("accounts", {
   active: integer("active", { mode: "boolean" }).notNull().default(true),
   failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
   lockedUntil: integer("locked_until"),
+  sessionVersion: integer("session_version").notNull().default(0),
   lastLoginAt: text("last_login_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull()
@@ -85,6 +86,8 @@ export const alerts = sqliteTable("alerts", {
   latitude: real("latitude"),
   longitude: real("longitude"),
   accuracy: real("accuracy"),
+  locationCapturedAt: text("location_captured_at"),
+  pressedAt: text("pressed_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at")
 }, (table) => [
