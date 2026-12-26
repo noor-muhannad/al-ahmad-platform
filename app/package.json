@@ -1,0 +1,36 @@
+{
+  "name": "al-ahmad-mvp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline-first mobile PWA MVP for الأحمد.",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 4173",
+    "preview": "python3 -m http.server 4173",
+    "api": "node --env-file-if-exists=.env.local server/demo-api.js",
+    "demo:api": "node --env-file-if-exists=.env.local server/demo-api.js",
+    "test": "node --test tests/*.test.mjs",
+    "db:generate": "drizzle-kit generate",
+    "prepare:web": "./scripts/prepare-web.sh",
+    "site:build": "npm run prepare:web && node scripts/build-site-worker.js",
+    "cap:init": "npx cap sync",
+    "android:debug": "./scripts/build-android-debug.sh",
+    "android:release": "./scripts/build-android-release.sh",
+    "android": "npx cap open android",
+    "ios": "npx cap open ios",
+    "ios:sync": "npm run prepare:web && npx cap sync ios",
+    "ios:device-sync": "./scripts/prepare-iphone.sh",
+    "ios:preflight": "./scripts/iphone-preflight.sh",
+    "ios:build": "./scripts/build-ios.sh"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.8",
+    "@capacitor/core": "7.6.8",
+    "@capacitor/ios": "7.6.8"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.8",
+    "drizzle-kit": "0.31.10",
+    "drizzle-orm": "0.45.2"
+  }
+}

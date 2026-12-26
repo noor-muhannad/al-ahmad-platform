@@ -1,0 +1,13 @@
+{
+  "appId": "com.alahmad.app",
+  "appName": "الأحمد",
+  "webDir": "www",
+  "backgroundColor": "#F6F8F3",
+  "ios": {
+    "contentInset": "automatic",
+    "preferredContentMode": "mobile"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

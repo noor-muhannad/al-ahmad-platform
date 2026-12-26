@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Al Ahmad app icon">
+  <rect width="512" height="512" rx="96" fill="#063b33"/>
+  <path d="M108 332c32-86 78-138 138-156 62-18 118 6 158 72-72-25-139-10-200 44-30 26-62 40-96 40Z" fill="#f0c86a"/>
+  <path d="M138 370h236" stroke="#fff7de" stroke-width="34" stroke-linecap="round"/>
+  <text x="256" y="247" text-anchor="middle" font-family="Arial, sans-serif" font-size="88" font-weight="700" fill="#fff7de">أ</text>
+</svg>
