@@ -128,3 +128,21 @@ test("the board puts unanswered medical alerts first, then the longest wait", as
   ].sort(byUrgency).map((alert) => alert.id).join()`);
   assert.equal(order, "medical,lost-old,lost-new,answered");
 });
+
+test("places are read from numbers or a full map address, and nonsense is refused", async () => {
+  const { app } = await phone();
+  const read = (value) => JSON.parse(app.run(`JSON.stringify(parsePlace(${JSON.stringify(value)}))`));
+  assert.deepEqual(read("21.4225, 39.8262"), { lat: 21.4225, lng: 39.8262 });
+  assert.deepEqual(read("https://www.google.com/maps/place/x/@21.40,39.80,17z/data=!3d21.4225!4d39.8262"), { lat: 21.4225, lng: 39.8262 });
+  assert.equal(read("فندق مكة"), null);
+});
+
+test("the nearest medical point and the direction are correct", async () => {
+  const { app } = await phone();
+  app.run(`state.geoLocation = { lat: ${ARAFAT.lat}, lng: ${ARAFAT.lng}, capturedAt: new Date().toISOString() };
+    state.medical = { version: 1, source: "x", points: [{ name: "far", lat: 21.42, lng: 39.87 }, { name: "near", lat: 21.356, lng: 39.985 }] }`);
+  assert.equal(app.run("nearestMedical().name"), "near");
+  assert.equal(app.run(`compassName(heading(${JSON.stringify(ARAFAT)}, ${JSON.stringify(HARAM)}))`), "الشمال الغربي");
+  app.run("state.medical = { version: 0, source: '', points: [] }");
+  assert.equal(app.run("nearestMedicalPanel()"), "");
+});

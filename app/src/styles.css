@@ -840,6 +840,181 @@ button:disabled {
   color: var(--brand-2);
 }
 
+/* Map */
+.map-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #e9ece2;
+}
+
+.map {
+  display: block;
+  width: 100%;
+  touch-action: none;
+}
+
+.map-area {
+  fill: #cfdccb;
+  stroke: #8fa88f;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-area.jamarat {
+  fill: #b9a77a;
+  stroke: #7d6c3d;
+}
+
+.map-line {
+  stroke: var(--focus);
+}
+
+.map-mark {
+  cursor: pointer;
+}
+
+.map-mark circle {
+  fill: var(--brand);
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.map-mark.hotel circle {
+  fill: var(--gold);
+}
+
+.map-mark.medical circle {
+  fill: var(--medical);
+}
+
+.map-symbol {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hotel .map-symbol {
+  stroke: #3b2a00;
+}
+
+.map text {
+  fill: var(--ink);
+  stroke: #f6f8f3;
+  stroke-width: 4;
+  paint-order: stroke;
+  font-size: 15px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+
+.map-mark.chosen text {
+  font-size: 18px;
+}
+
+.map-me circle {
+  fill: var(--focus);
+  stroke: #fff;
+  stroke-width: 3;
+}
+
+.map-me .halo {
+  stroke: none;
+  opacity: 0.2;
+}
+
+.map-me text {
+  fill: var(--focus);
+}
+
+.map-buttons {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  display: flex;
+  gap: 6px;
+}
+
+.map-buttons button {
+  width: 48px;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--brand);
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.map-answer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.map-answer p {
+  margin: 0;
+  font-size: 1.2em;
+}
+
+.map-arrow {
+  flex: 0 0 64px;
+  height: 64px;
+  fill: var(--focus);
+}
+
+.map-list {
+  display: grid;
+}
+
+.map-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--ink);
+  border-top: 1px solid var(--line);
+  text-align: start;
+}
+
+.map-list .chosen {
+  background: #e8efe9;
+  font-weight: 700;
+}
+
+.map-credit {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.nearest-medical {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px;
+  border: 2px solid var(--medical);
+  border-radius: 12px;
+  text-align: start;
+}
+
+.nearest-medical > div {
+  flex: 1;
+}
+
+.nearest-medical .secondary {
+  flex: 0 0 auto;
+}
+
+.map-panel {
+  padding: 10px;
+}
+
 /* The team's board: colour says how urgent, the clock says how long. */
 .board-head p {
   margin: 0;

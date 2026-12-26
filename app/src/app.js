@@ -98,6 +98,9 @@ const copy = {
     demoLocation: "موقع العرض",
     distanceFromMe: "المسافة عن موقعي",
     setLocation: "تحديد موقعي",
+    hotel: "الفندق",
+    gathering: "نقطة التجمع",
+    nearestMedical: "أقرب نقطة طبية",
     locating: "جارٍ تحديد الموقع…",
     locationReady: "تم تحديد موقع الجهاز",
     locationUnavailable: "تعذر تحديد الموقع. يمكنك متابعة البلاغ بدون مشاركة الموقع.",
@@ -212,6 +215,9 @@ const copy = {
     demoLocation: "Demo location",
     distanceFromMe: "Distance from me",
     setLocation: "Set my location",
+    hotel: "Hotel",
+    gathering: "Gathering point",
+    nearestMedical: "Nearest medical point",
     locating: "Finding location…",
     locationReady: "Device location captured",
     locationUnavailable: "Location is unavailable. You can continue without sharing it.",
@@ -360,6 +366,8 @@ const defaultState = {
   reads: [],
   alerts: [],
   contacts: [],
+  medical: { version: 0, source: "", points: [] },
+  mapTarget: "",
   features: {},
   voice: true,
   notesOpen: false,
@@ -553,9 +561,38 @@ function speak(text) {
   return true;
 }
 
-// Phones without an Arabic voice still get a rising tone and a vibration.
-function tell(text, rhythm) {
+// Recorded phrases play through the same audio that the first touch unlocked, so later ones are not blocked.
+const clips = new Map();
+
+async function playClip(name) {
+  if (!state.voice || state.lang !== "ar" || !urgentAudioContext || !window.AL_AHMAD_VOICE?.includes(name)) return false;
+  try {
+    // The very first press opens the audio; give it a moment instead of missing the first phrase.
+    if (urgentAudioContext.state === "suspended") await Promise.race([urgentAudioContext.resume(), new Promise((resolve) => setTimeout(resolve, 500))]);
+    if (urgentAudioContext.state !== "running") return false;
+    if (!clips.has(name)) {
+      const response = await fetch(`./assets/voice/${name}.mp3`);
+      if (!response.ok) return false;
+      clips.set(name, await urgentAudioContext.decodeAudioData(await response.arrayBuffer()));
+    }
+    const source = urgentAudioContext.createBufferSource();
+    source.buffer = clips.get(name);
+    source.connect(urgentAudioContext.destination);
+    currentClip?.stop();
+    currentClip = source;
+    source.start();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let currentClip = null;
+
+// Recorded voice first, then the phone's own voice, then a rising tone. Always a vibration.
+async function tell(text, rhythm, clip) {
   navigator.vibrate?.(rhythm);
+  if (await playClip(clip)) return;
   if (speak(text) || !state.voice || urgentAudioContext?.state !== "running") return;
   [523, 784].forEach((frequency, index) => {
     const tone = urgentAudioContext.createOscillator();
@@ -589,9 +626,9 @@ function noticeAlertChanges(before, after) {
       }
       continue;
     }
-    if (alert.resolved && old && !old.resolved) tell(tr("alertDone"), [200]);
-    else if (alert.responder && old && old.responder?.name !== alert.responder.name) tell(`${responderLabel(alert)} ${tr("onTheWay")}. ${tr("onTheWayHint")}`, [300, 120, 300]);
-    else if (old?.pending && !alert.pending) tell(`${tr("alertArrived")}. ${tr("stayHere")}`, [200, 100, 200]);
+    if (alert.resolved && old && !old.resolved) tell(tr("alertDone"), [200], "done");
+    else if (alert.responder && old && old.responder?.name !== alert.responder.name) tell(`${responderLabel(alert)} ${tr("onTheWay")}. ${tr("onTheWayHint")}`, [300, 120, 300], { maleGuide: "guide-coming", femaleGuide: "female-guide-coming" }[alert.responder.role] || "team-coming");
+    else if (old?.pending && !alert.pending) tell(`${tr("alertArrived")}. ${tr("stayHere")}`, [200, 100, 200], "arrived");
   }
 }
 
@@ -775,6 +812,7 @@ function mergePendingAlerts(alerts, pendingActions = state.pendingActions) {
 }
 
 let flushing = null;
+let saidWaiting = "";
 
 function flushPendingActions() {
   if (!flushing) flushing = sendPendingActions().finally(() => { flushing = null; });
@@ -785,7 +823,13 @@ async function sendPendingActions() {
   if (!state.authToken) return false;
   for (const item of ownPending()) {
     const result = await apiRequest(item.path, { method: item.method, body: JSON.stringify(item.body) });
-    if (!result) break; // No connection: keep the order and try again on the next cycle.
+    if (!result) { // No connection: keep the order and try again on the next cycle.
+      if (isAlertPost(item) && !isStaff() && saidWaiting !== item.body.id) {
+        saidWaiting = item.body.id;
+        tell(`${tr("alertPending")}. ${tr("alertPendingHint")}`, [100, 100, 100], "waiting");
+      }
+      break;
+    }
     const status = result.__httpStatus;
     const refused = [400, 403, 404, 409].includes(status) && result.error !== "password_change_required";
     // An alert is never discarded. Other refused actions are, so they cannot fill the queue.
@@ -845,6 +889,7 @@ async function syncFromServer(silent = true) {
     silent ? "" : tr("toastSynced")
   );
   connectLive();
+  if ((payload.medicalVersion ?? state.medical.version) !== state.medical.version) loadMedicalPoints();
   return true;
 }
 
@@ -909,6 +954,12 @@ async function sharePlace() {
   if (!sent?.ok) state.placeSentAt = 0;
 }
 
+// The list changes once or twice a season, so it is fetched only when its version changes and kept on the phone.
+async function loadMedicalPoints() {
+  const list = await apiRequest("/places/medical");
+  if (Array.isArray(list?.points)) setState({ medical: { version: list.version, source: list.source, points: list.points } });
+}
+
 async function updateAlertRemote(id, patch) {
   const path = `/alerts/${encodeURIComponent(id)}`;
   queueRemoteAction("PUT", path, patch, "");
@@ -958,6 +1009,10 @@ function mapsUrl(destination, fallbackQuery) {
     return `https://maps.apple.com/?daddr=${destination.lat},${destination.lng}&dirflg=d`;
   }
   return `https://maps.apple.com/?q=${encodeURIComponent(fallbackQuery)}`;
+}
+
+function walkingUrl(lat, lng) {
+  return `https://www.google.com/maps/dir/?${new URLSearchParams({ api: "1", destination: `${lat},${lng}`, travelmode: "walking" })}`;
 }
 
 function pilgrimDirectionsUrl(lat, lng, origin) {
@@ -1026,9 +1081,9 @@ function distanceKm(a, b) {
 function distanceLabel(km) {
   if (km == null) return "";
   if (km < 1) {
-    return state.lang === "ar" ? `${Math.round(km * 1000)} م` : `${Math.round(km * 1000)} m`;
+    return state.lang === "ar" ? `${Math.round(km * 1000)} م` : `${Math.round(km * 1000)} m`;
   }
-  return state.lang === "ar" ? `${km.toFixed(1)} كم` : `${km.toFixed(1)} km`;
+  return state.lang === "ar" ? `${km.toFixed(1)} كم` : `${km.toFixed(1)} km`;
 }
 
 function locationPanel() {
@@ -1305,6 +1360,7 @@ function renderHome() {
   return `
     <section class="call">
       ${progressView(current)}
+      ${current.type === "medical" ? nearestMedicalPanel() : ""}
       <div class="call-actions">${contactButtons("secondary")}</div>
       ${missing("medical") ? medical : ""}
       ${missing("lost") ? `<button class="danger full" data-action="create-alert" data-type="lost">${tr("lost")}</button>` : ""}
@@ -1460,9 +1516,197 @@ function contactButtons(style) {
   `;
 }
 
-function renderJourney() {
-  if (!state.campaign) return `${groupJoinPanel()}${schedulePanel()}${announcementsPanel()}`;
+// ---- Map: drawn from the shapes in sites.js, in metres around the middle of the area.
+const MAP_CENTRE = { lat: 21.385, lng: 39.905 };
+const LNG_METRES = 111320 * Math.cos((MAP_CENTRE.lat * Math.PI) / 180);
+let mapBox = null; // The visible part: x, y and width in metres.
+let mapKey = "";
+
+function mapPoint(place) {
+  return { x: (place.lng - MAP_CENTRE.lng) * LNG_METRES, y: (MAP_CENTRE.lat - place.lat) * 110574 };
+}
+
+function mapPlaces() {
+  const places = (window.AL_AHMAD_SITES || []).map((site) => ({ ...site, name: local(site), kind: "site" }));
+  const campaign = state.campaign;
+  if (campaign?.gatheringCoords) places.unshift({ id: "gathering", name: tr("gathering"), detail: campaign.gathering, kind: "gathering", ...campaign.gatheringCoords });
+  if (campaign?.hotelCoords) places.unshift({ id: "hotel", name: tr("hotel"), detail: campaign.hotel, kind: "hotel", ...campaign.hotelCoords });
+  const near = nearestMedical();
+  if (near) places.push({ ...near, id: "medical", name: tr("nearestMedical"), detail: near.name, kind: "medical" });
+  return places;
+}
+
+function nearestMedical(from = currentLocation()) {
+  if (!from || !state.medical.points.length) return null;
+  return state.medical.points.map((point) => ({ ...point, km: distanceKm(from, point) })).sort((a, b) => a.km - b.km)[0];
+}
+
+function heading(from, to) {
+  const a = mapPoint(from);
+  const b = mapPoint(to);
+  return (Math.atan2(b.x - a.x, a.y - b.y) * 180) / Math.PI;
+}
+
+function compassName(degrees) {
+  const names = state.lang === "ar"
+    ? ["الشمال", "الشمال الشرقي", "الشرق", "الجنوب الشرقي", "الجنوب", "الجنوب الغربي", "الغرب", "الشمال الغربي"]
+    : ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+  return names[Math.round(((degrees + 360) % 360) / 45) % 8];
+}
+
+const MAP_RATIO = 0.8;
+
+function fitMap(points) {
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const width = Math.max(1200, (Math.max(...xs) - Math.min(...xs)) * 1.45, ((Math.max(...ys) - Math.min(...ys)) * 1.6) / MAP_RATIO);
+  return { x: (Math.max(...xs) + Math.min(...xs)) / 2 - width / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2 - (width * MAP_RATIO) / 2, width };
+}
+
+function mapPanel() {
+  const places = mapPlaces();
+  if (!places.length) return "";
+  const ar = state.lang === "ar";
+  const me = currentLocation();
+  const target = places.find((place) => place.id === state.mapTarget);
+  // Someone at home in another country still sees the holy sites, not half of Asia.
+  const nearby = me && distanceKm(me, MAP_CENTRE) < 60;
+  const key = `${target?.id || ""}:${Boolean(nearby)}:${state.campaign?.id || ""}`;
+  if (!mapBox || key !== mapKey) {
+    mapKey = key;
+    mapBox = fitMap((target ? [target, ...(nearby ? [me] : [])] : places).map(mapPoint));
+  }
+  const scale = mapBox.width / 340; // Metres per point on a small phone: keeps names readable at every zoom.
+  const areas = places.filter((place) => place.area).map((place) =>
+    `<polygon class="map-area ${place.id}" points="${place.area.map(([lat, lng]) => { const p = mapPoint({ lat, lng }); return `${p.x.toFixed(0)},${p.y.toFixed(0)}`; }).join(" ")}" />`).join("");
+  const line = nearby && target ? (() => { const a = mapPoint(me); const b = mapPoint(target); return `<line class="map-line" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke-width="${4 * scale}" stroke-dasharray="${10 * scale} ${8 * scale}" />`; })() : "";
+  // A name is drawn only where it does not cover one already drawn. The list below the map always has them all.
+  const taken = [];
+  const label = (place, dy, size) => {
+    const p = mapPoint(place);
+    const half = (place.name.length * size * 0.52) / 2;
+    const box = { x: p.x / scale - half, y: p.y / scale + dy - size, w: half * 2, h: size * 1.3 };
+    if (taken.some((other) => box.x < other.x + other.w && other.x < box.x + box.w && box.y < other.y + other.h && other.y < box.y + box.h)) return "";
+    taken.push(box);
+    return `<text y="${dy}">${escapeHtml(place.name)}</text>`;
+  };
+  const here = nearby ? { ...me, name: ar ? "أنت هنا" : "You are here" } : null;
+  const ownLabel = here ? label(here, -16, 15) : "";
+  const names = new Map([...places].sort((a, b) => Number(b.id === target?.id) - Number(a.id === target?.id))
+    .map((place) => [place.id, label(place, place.kind === "site" ? -12 : 33, place.id === target?.id ? 18 : 15)]));
+  const marker = (place) => {
+    const p = mapPoint(place);
+    const chosen = place.id === state.mapTarget;
+    const symbol = { hotel: "building", gathering: "users", medical: "heartbeat" }[place.kind];
+    return `<g class="map-mark ${place.kind} ${chosen ? "chosen" : ""}" data-action="map-target" data-place="${escapeHtml(place.id)}" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)}) scale(${scale.toFixed(3)})">
+      <circle r="${symbol ? 15 : 6}" />${symbol ? `<g class="map-symbol" transform="translate(-10 -10) scale(0.84)">${window.AL_AHMAD_ICONS?.[symbol] || ""}</g>` : ""}${names.get(place.id)}</g>`;
+  };
+  const own = nearby ? (() => { const p = mapPoint(me); return `<g class="map-me" transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)}) scale(${scale.toFixed(3)})"><circle class="halo" r="20" /><circle r="9" />${ownLabel}</g>`; })() : "";
+  const km = me && target ? distanceKm(me, target) : null;
   return `
+    <section class="panel stack map-panel">
+      <div class="map-frame">
+        <svg class="map" viewBox="${mapBox.x.toFixed(0)} ${mapBox.y.toFixed(0)} ${mapBox.width.toFixed(0)} ${(mapBox.width * MAP_RATIO).toFixed(0)}" role="img" aria-label="${ar ? "خريطة المشاعر" : "Map of the holy sites"}">
+          ${areas}${line}${places.filter((place) => place.id !== target?.id).map(marker).join("")}${target ? marker(target) : ""}${own}
+        </svg>
+        <div class="map-buttons">
+          <button data-action="map-zoom" data-by="0.6" aria-label="${ar ? "تكبير" : "Zoom in"}">+</button>
+          <button data-action="map-zoom" data-by="1.67" aria-label="${ar ? "تصغير" : "Zoom out"}">−</button>
+        </div>
+      </div>
+      ${target ? `
+        <div class="map-answer">
+          ${nearby ? `<svg class="map-arrow" viewBox="-20 -20 40 40" aria-hidden="true"><path transform="rotate(${heading(me, target).toFixed(0)})" d="M0 -17 L12 13 L0 6 L-12 13 Z" /></svg>` : ""}
+          <div>
+            <strong>${escapeHtml(target.name)}${target.detail ? `: ${escapeHtml(target.detail)}` : ""}</strong>
+            ${km == null ? `<p>${ar ? "حدد موقعك لتعرف المسافة." : "Set your location to see the distance."}</p>` : `<p>${ar ? "يبعد" : ""} ${distanceLabel(km)}${nearby ? ` ${ar ? "باتجاه" : "to the"} ${compassName(heading(me, target))}` : ""}</p>`}
+          </div>
+        </div>
+        ${nearby && km != null ? `<p class="muted">${ar ? "المسافة بخط مستقيم، والطريق الحقيقي أطول. الأعلى في الخريطة هو الشمال." : "Straight-line distance; the real way is longer. North is at the top."}</p>` : ""}
+        <button class="primary full" data-action="map-route" data-lat="${target.lat}" data-lng="${target.lng}">${icon("navigation")}${ar ? "افتح الطريق (يحتاج شبكة)" : "Open directions (needs a network)"}</button>` : ""}
+      ${me ? "" : `<button class="secondary full" data-action="set-location" ${state.locationStatus === "locating" ? "disabled" : ""}>${icon("map-pin")}${state.locationStatus === "locating" ? tr("locating") : tr("setLocation")}</button>`}
+      <div class="map-list">
+        ${places.map((place) => `<button class="${place.id === target?.id ? "chosen" : ""}" data-action="map-target" data-place="${escapeHtml(place.id)}"><span>${escapeHtml(place.name)}</span>${nearby ? `<strong>${distanceLabel(distanceKm(me, place))}</strong>` : ""}</button>`).join("")}
+      </div>
+      <p class="map-credit">© OpenStreetMap</p>
+    </section>
+  `;
+}
+
+let mapDrag = null;
+
+document.addEventListener("pointerdown", (event) => {
+  const svg = event.target.closest?.("svg.map");
+  if (svg) mapDrag = { svg, x: event.clientX, y: event.clientY, scale: mapBox.width / svg.clientWidth, moved: false };
+});
+document.addEventListener("pointermove", (event) => {
+  if (!mapDrag) return;
+  const dx = event.clientX - mapDrag.x;
+  const dy = event.clientY - mapDrag.y;
+  if (!mapDrag.moved && Math.hypot(dx, dy) < 8) return;
+  mapDrag.moved = true;
+  mapDrag.box = { ...mapBox, x: mapBox.x - dx * mapDrag.scale, y: mapBox.y - dy * mapDrag.scale };
+  mapDrag.svg.setAttribute("viewBox", `${mapDrag.box.x} ${mapDrag.box.y} ${mapBox.width} ${mapBox.width * MAP_RATIO}`);
+});
+for (const name of ["pointerup", "pointercancel"]) document.addEventListener(name, () => {
+  if (mapDrag?.box) {
+    mapBox = mapDrag.box;
+    mapDraggedAt = Date.now();
+  }
+  mapDrag = null;
+});
+let mapDraggedAt = 0;
+
+function nearestMedicalPanel() {
+  const near = nearestMedical();
+  if (!near) return "";
+  const ar = state.lang === "ar";
+  return `
+    <div class="nearest-medical">
+      ${icon("heartbeat")}
+      <div><strong>${ar ? "أقرب نقطة طبية" : "Nearest medical point"}</strong><div>${escapeHtml(near.name)}، ${distanceLabel(near.km)}</div></div>
+      <button class="secondary" data-action="show-medical">${ar ? "على الخريطة" : "On the map"}</button>
+    </div>
+  `;
+}
+
+// Accepts "21.42, 39.82" or a full Google Maps address that contains the place.
+function parsePlace(value) {
+  let text = String(value || "").trim();
+  try { text = decodeURIComponent(text); } catch { /* A lone % sign: read it as it is. */ }
+  if (!text) return { lat: "", lng: "" };
+  const match = text.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || text.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  return match ? { lat: Number(match[1]), lng: Number(match[2]) } : null;
+}
+
+function placeField(name, label, coords) {
+  const ar = state.lang === "ar";
+  return `<label><span class="label">${label}</span><input class="input" name="${name}" dir="ltr" value="${coords ? `${coords.lat}, ${coords.lng}` : ""}" placeholder="21.4225, 39.8262" />
+    <button class="text-button" type="button" data-action="fill-place">${ar ? "أنا هناك الآن، استخدم موقعي" : "I am there now, use my location"}</button></label>`;
+}
+
+function medicalPointsPanel() {
+  if (!state.features.medicalPoints) return "";
+  const ar = state.lang === "ar";
+  return `
+    <section class="section panel stack">
+      <h2>${ar ? "النقاط الطبية" : "Medical points"}</h2>
+      <p class="muted">${state.medical.points.length
+        ? `${ar ? "المسجّل الآن" : "Registered"}: ${state.medical.points.length}. ${ar ? "المصدر" : "Source"}: ${escapeHtml(state.medical.source)}`
+        : (ar ? "لم تُضف نقاط بعد، فلا يظهر للحاج «أقرب نقطة طبية»." : "None yet, so pilgrims do not see the nearest medical point.")}</p>
+      <form class="stack" data-form="medical-points">
+        <label><span class="label">${ar ? "كل نقطة في سطر: الاسم، ثم الموقع" : "One per line: name, then place"}</span><textarea class="textarea" name="points" rows="6" placeholder="مركز صحي منى 1, 21.4150, 39.8900" required></textarea></label>
+        <label><span class="label">${ar ? "المصدر والموسم" : "Source and season"}</span><input class="input" name="source" maxlength="200" required /></label>
+        <button class="primary" type="submit">${ar ? "استبدال القائمة" : "Replace the list"}</button>
+      </form>
+    </section>
+  `;
+}
+
+function renderJourney() {
+  if (!state.campaign) return `${mapPanel()}${groupJoinPanel()}${schedulePanel()}${announcementsPanel()}`;
+  return `
+    ${mapPanel()}
     <section class="panel stack">
       <h1 class="screen-title">${tr("journey")}</h1>
       <div class="card stack">
@@ -1653,6 +1897,8 @@ function renderGroups() {
             <label><span class="label">${tr("groupCode")}</span><input class="input" name="code" maxlength="30" placeholder="AH-2026" required /></label>
             <label><span class="label">${state.lang === "ar" ? "الفندق" : "Hotel"}</span><input class="input" name="hotel" maxlength="200" /></label>
             <label><span class="label">${state.lang === "ar" ? "نقطة التجمع" : "Gathering point"}</span><input class="input" name="gathering" maxlength="200" /></label>
+            ${placeField("hotelPlace", state.lang === "ar" ? "موقع الفندق على الخريطة" : "Hotel on the map", null)}
+            ${placeField("gatheringPlace", state.lang === "ar" ? "موقع نقطة التجمع على الخريطة" : "Gathering point on the map", null)}
           </div>
           <button class="primary" type="submit">${state.lang === "ar" ? "إنشاء الحملة" : "Create campaign"}</button>
         </form>
@@ -1669,6 +1915,8 @@ function renderGroups() {
               <label><span class="label">${tr("groupCode")}</span><input class="input" name="code" maxlength="30" value="${escapeHtml(campaign.code)}" required /></label>
               <label><span class="label">${state.lang === "ar" ? "الفندق" : "Hotel"}</span><input class="input" name="hotel" maxlength="200" value="${escapeHtml(campaign.hotel || "")}" /></label>
               <label><span class="label">${state.lang === "ar" ? "نقطة التجمع" : "Gathering point"}</span><input class="input" name="gathering" maxlength="200" value="${escapeHtml(campaign.gathering || "")}" /></label>
+              ${placeField("hotelPlace", state.lang === "ar" ? "موقع الفندق على الخريطة" : "Hotel on the map", campaign.hotelCoords)}
+              ${placeField("gatheringPlace", state.lang === "ar" ? "موقع نقطة التجمع على الخريطة" : "Gathering point on the map", campaign.gatheringCoords)}
               <label class="toggle-row"><input name="active" type="checkbox" ${campaign.active ? "checked" : ""} /><span>${tr("active")}</span></label>
             </div>
             <div class="status-row">
@@ -1678,6 +1926,7 @@ function renderGroups() {
           </form>
         `).join("") || `<div class="empty">${state.lang === "ar" ? "لا توجد حملات بعد." : "No campaigns yet."}</div>`}
       </section>
+      ${medicalPointsPanel()}
     `;
   }
 
@@ -1922,7 +2171,7 @@ async function createAlert(type) {
   } else {
     state.screen = "home";
     state.notesOpen = false;
-    tell(tr("alertSending"), [150]);
+    tell(tr("alertSending"), [150], "sending");
     // Saved on the phone first, then sent at once. It never waits for GPS.
     queueRemoteAction("POST", "/alerts", {
       id,
@@ -1970,9 +2219,27 @@ async function handleClick(event) {
   const action = target.dataset.action;
 
   if (action === "toggle-lang") setState({ lang: state.lang === "ar" ? "en" : "ar" });
+  if (action === "map-target" || action === "show-medical") {
+    if (Date.now() - mapDraggedAt < 300) return; // The end of a drag is not a press.
+    const place = action === "show-medical" ? "medical" : target.dataset.place;
+    setState({ screen: "journey", mapTarget: state.mapTarget === place && action !== "show-medical" ? "" : place });
+    if (action === "show-medical") window.scrollTo?.(0, 0);
+    if (!isFresh(currentLocation()) && state.locationConsent) await locateDevice();
+  }
+  if (action === "map-zoom" && mapBox) {
+    const width = Math.min(60000, Math.max(300, mapBox.width * Number(target.dataset.by)));
+    mapBox = { x: mapBox.x + (mapBox.width - width) / 2, y: mapBox.y + ((mapBox.width - width) * MAP_RATIO) / 2, width };
+    render();
+  }
+  if (action === "map-route") openExternal(walkingUrl(Number(target.dataset.lat), Number(target.dataset.lng)));
+  if (action === "fill-place") {
+    const input = target.closest("label").querySelector("input");
+    const place = await locateDevice();
+    if (place) input.value = `${place.lat.toFixed(6)}, ${place.lng.toFixed(6)}`;
+  }
   if (action === "toggle-voice") {
     setState({ voice: !state.voice });
-    if (state.voice) tell(tr("alertArrived"), [100]);
+    if (state.voice) tell(tr("alertArrived"), [100], "arrived");
   }
   if (action === "open-notes") {
     setState({ notesOpen: true });
@@ -2265,6 +2532,44 @@ async function handleSubmit(event) {
     showAccounts(payload, tr("accountUpdated"));
   }
 
+  if (form.dataset.form === "medical-points") {
+    const data = new FormData(form);
+    const lines = String(data.get("points") || "").split("\n").map((line) => line.trim()).filter(Boolean);
+    const points = lines.map((line) => {
+      const place = parsePlace(line);
+      const name = line.replace(/https?:\S+/, "").replace(/-?\d{1,3}\.\d+/g, "").replace(/[،,;|\s]+$/, "").trim();
+      return place?.lat && name ? { name, ...place } : null;
+    });
+    const wrong = points.findIndex((point) => !point || distanceKm(point, MAP_CENTRE) > 60);
+    if (!lines.length || wrong >= 0) {
+      setState({}, state.lang === "ar" ? `راجعي السطر ${wrong + 1}: يحتاج اسماً وموقعاً داخل مكة والمشاعر.` : `Check line ${wrong + 1}: it needs a name and a place in Makkah or the holy sites.`);
+      return;
+    }
+    if (!confirm(state.lang === "ar" ? `استبدال القائمة الحالية (${state.medical.points.length}) بقائمة من ${points.length} نقطة؟` : `Replace the current list (${state.medical.points.length}) with ${points.length} points?`)) return;
+    const payload = await apiRequest("/admin/medical-points", { method: "PUT", body: JSON.stringify({ points, source: data.get("source") }) });
+    if (!payload?.ok) {
+      setState({}, state.lang === "ar" ? "لم تُحفظ النقاط. حاولي مرة ثانية." : "The points were not saved. Try again.");
+      return;
+    }
+    form.dataset.discardDraft = "true";
+    form.reset();
+    await loadMedicalPoints();
+  }
+
+  const campaignPlaces = {};
+  if (["create-campaign", "update-campaign"].includes(form.dataset.form)) {
+    const data = new FormData(form);
+    for (const kind of ["hotel", "gathering"]) {
+      const place = parsePlace(data.get(`${kind}Place`));
+      if (!place) {
+        setState({}, state.lang === "ar" ? "لم أفهم الموقع. اكتبيه هكذا: 21.4225, 39.8262" : "Place not understood. Write it like this: 21.4225, 39.8262");
+        return;
+      }
+      campaignPlaces[`${kind}Latitude`] = place.lat;
+      campaignPlaces[`${kind}Longitude`] = place.lng;
+    }
+  }
+
   if (form.dataset.form === "create-campaign") {
     const data = new FormData(form);
     const payload = await apiRequest("/admin/campaigns", {
@@ -2273,6 +2578,7 @@ async function handleSubmit(event) {
         name: data.get("name"),
         code: data.get("code"),
         hotel: data.get("hotel"),
+        ...campaignPlaces,
         gathering: data.get("gathering")
       })
     });
@@ -2296,6 +2602,7 @@ async function handleSubmit(event) {
         name: data.get("name"),
         code: data.get("code"),
         hotel: data.get("hotel"),
+        ...campaignPlaces,
         gathering: data.get("gathering"),
         active: data.get("active") === "on"
       })
